@@ -1,0 +1,84 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { api, type Character, type Chapter, type Page, type Relation, type WorkBundle } from '../api'
+
+export const useWorkStore = defineStore('work', () => {
+  const bundle = ref<WorkBundle | null>(null)
+  const pageId = ref('')
+  const chapterId = ref('')
+  const highlightLabels = ref<string[]>([])
+  const midView = ref<'canvas' | 'write' | 'timeline'>('canvas')
+  const error = ref('')
+
+  const page = computed(() => bundle.value?.pages.find((p) => p.id === pageId.value) || bundle.value?.pages[0])
+  const chapter = computed(() => bundle.value?.chapters.find((c) => c.id === chapterId.value) || bundle.value?.chapters[0])
+  const characters = computed(() => bundle.value?.characters ?? [])
+  const relations = computed(() => bundle.value?.relations ?? [])
+
+  async function load(id: string) {
+    error.value = ''
+    const keepCh = chapterId.value
+    const keepPage = pageId.value
+    bundle.value = await api.get<WorkBundle>(`/api/v1/works/${id}`)
+    pageId.value = bundle.value.pages.find((p) => p.id === keepPage)?.id || bundle.value.pages[0]?.id || ''
+    chapterId.value = bundle.value.chapters.find((c) => c.id === keepCh)?.id || bundle.value.chapters[0]?.id || ''
+    highlightLabels.value = []
+  }
+
+  function replaceChar(ch: Character) {
+    if (!bundle.value) return
+    const i = bundle.value.characters.findIndex((x) => x.id === ch.id)
+    if (i >= 0) bundle.value.characters[i] = ch
+    else bundle.value.characters.push(ch)
+  }
+
+  function replaceRel(rel: Relation) {
+    if (!bundle.value) return
+    bundle.value.relations.push(rel)
+  }
+
+  function replaceChapter(ch: Chapter) {
+    if (!bundle.value) return
+    const i = bundle.value.chapters.findIndex((x) => x.id === ch.id)
+    if (i >= 0) bundle.value.chapters[i] = ch
+    else bundle.value.chapters.push(ch)
+  }
+
+  function appearancesOf(characterId: string) {
+    const list = (bundle.value?.appearances || []).filter((a) => a.characterId === characterId)
+    return [...list].sort((a, b) => a.idx - b.idx)
+  }
+
+  function jumpTo(chapterIdNext: string, labels: string[]) {
+    chapterId.value = chapterIdNext
+    highlightLabels.value = labels
+    midView.value = 'write'
+  }
+
+  function replacePage(p: Page) {
+    if (!bundle.value) return
+    const i = bundle.value.pages.findIndex((x) => x.id === p.id)
+    if (i >= 0) bundle.value.pages[i] = p
+    else bundle.value.pages.push(p)
+  }
+
+  return {
+    bundle,
+    pageId,
+    chapterId,
+    highlightLabels,
+    midView,
+    error,
+    page,
+    chapter,
+    characters,
+    relations,
+    load,
+    replaceChar,
+    replaceRel,
+    replaceChapter,
+    replacePage,
+    appearancesOf,
+    jumpTo,
+  }
+})

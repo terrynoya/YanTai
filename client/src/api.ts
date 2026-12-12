@@ -1,0 +1,164 @@
+import { getLeaseId, noteLeaseError } from './session'
+
+const token = (import.meta.env.VITE_DEV_TOKEN as string | undefined) || ''
+
+export class ApiError extends Error {
+  code: string
+  status: number
+  constructor(message: string, code: string, status: number) {
+    super(message)
+    this.code = code
+    this.status = status
+  }
+}
+
+function headers(json = true): HeadersInit {
+  const h: Record<string, string> = {}
+  if (json) h['Content-Type'] = 'application/json'
+  if (token) h.Authorization = `Bearer ${token}`
+  const lease = getLeaseId()
+  if (lease) h['X-Lease-Id'] = lease
+  return h
+}
+
+async function parse<T>(res: Response): Promise<T> {
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : null
+  if (!res.ok) {
+    const err = data?.error
+    const code = err?.code || 'HTTP'
+    const message = err?.message || `请求失败 ${res.status}`
+    noteLeaseError(code, message)
+    throw new ApiError(message, code, res.status)
+  }
+  return data as T
+}
+
+export const api = {
+  get: <T>(path: string) => fetch(path, { headers: headers(false) }).then(parse<T>),
+  post: <T>(path: string, body?: unknown) =>
+    fetch(path, { method: 'POST', headers: headers(), body: body ? JSON.stringify(body) : undefined }).then(parse<T>),
+  put: <T>(path: string, body?: unknown) =>
+    fetch(path, { method: 'PUT', headers: headers(), body: body ? JSON.stringify(body) : undefined }).then(parse<T>),
+}
+
+export type Work = { id: string; title: string; genre: string; createdAt: string; updatedAt: string }
+export type Page = { id: string; workId: string; title: string; kind: string; sort: number; canvasJson: string }
+export type Chapter = {
+  id: string
+  workId: string
+  idx: number
+  title: string
+  status: string
+  body: string
+  source?: string
+  needsSplit?: boolean
+  summary?: string
+  postprocess?: string
+  confirmedAt?: string
+}
+export type Character = {
+  id: string
+  workId: string
+  name: string
+  role: string
+  bio: string
+  frozenJson: string
+  portraitHint: string
+  source?: string
+  status?: string
+  needsReview?: boolean
+  aliasesJson?: string
+}
+export type DiffSpan = { kind: 'equal' | 'add' | 'del'; text: string }
+export type ChapterVersion = { id: string; chapterId: string; title: string; source: string; createdAt: string }
+export type Relation = { id: string; workId: string; fromId: string; toId: string; kind: string; note: string }
+export type ImportJob = {
+  id: string
+  status: string
+  step: string
+  doneParts: number
+  totalParts: number
+  nameCount: number
+  heuristic: boolean
+  note: string
+  error?: string
+}
+export type WorkBundle = Work & {
+  pages: Page[]
+  chapters: Chapter[]
+  characters: Character[]
+  relations: Relation[]
+  wordCount: number
+  reviewPending?: number
+  appearances?: Appearance[]
+  importJob?: ImportJob
+  locations?: { id: string; name: string }[]
+}
+export type StoryThread = {
+  id: string
+  title: string
+  plantedChapter: number
+  dueChapter: number
+  status: string
+}
+export type Appearance = {
+  characterId: string
+  chapterId: string
+  idx: number
+  title: string
+  count: number
+  offset: number
+}
+export type CanvasDoc = {
+  nodes: { id: string; entityId: string; kind: string; x: number; y: number }[]
+  edges: { id: string; relationId: string; source: string; target: string }[]
+  viewport?: unknown
+}
+export type AgentThread = { id: string; workId: string; chapterId: string }
+
+export async function readSSE(
+  path: string,
+  body: unknown,
+  onEvent: (event: string, data: any) => void,
+  signal?: AbortSignal,
+) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok || !res.body) {
+    await parse(res)
+    return
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  let event = 'message'
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    const parts = buf.split('\n')
+    buf = parts.pop() || ''
+    for (const line of parts) {
+      if (line.startsWith('event:')) {
+        event = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
+        const raw = line.slice(5).trim()
+        let data: any = raw
+        try {
+          data = JSON.parse(raw)
+        } catch {
+          /* keep string */
+        }
+        onEvent(event, data)
+        event = 'message'
+      } else if (line.trim() === '') {
+        event = 'message'
+      }
+    }
+  }
+}

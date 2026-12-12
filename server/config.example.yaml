@@ -1,0 +1,16 @@
+# 复制为 config.yaml 后填写 llm.api_key。
+# 启动时读取工作目录下的 config.yaml（在 server/ 里执行 go run 即可）。
+
+listen: ":18080"
+dev_token: ""
+
+db:
+  path: ./data/app.db
+
+llm:
+  provider: deepseek
+  base_url: https://api.deepseek.com/v1
+  model: deepseek-chat          # 深度思考可改为 deepseek-reasoner
+  api_key: ""                   # 在此填写 DeepSeek API Key
+  max_tokens: 4096
+  temperature: 0.8

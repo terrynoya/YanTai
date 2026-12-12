@@ -1,0 +1,188 @@
+package model
+
+import "time"
+
+type Work struct {
+	ID        string    `gorm:"primaryKey;size:36" json:"id"`
+	Title     string    `gorm:"size:200;not null" json:"title"`
+	Genre     string    `gorm:"size:80" json:"genre"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type WorkLease struct {
+	WorkID  string    `gorm:"primaryKey;size:36" json:"workId"`
+	LeaseID string    `gorm:"size:36;not null" json:"leaseId"`
+	Until   time.Time `json:"until"`
+}
+
+type Page struct {
+	ID         string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID     string    `gorm:"size:36;index;not null" json:"workId"`
+	Title      string    `gorm:"size:200;not null" json:"title"`
+	Kind       string    `gorm:"size:32;not null" json:"kind"`
+	Sort       int       `json:"sort"`
+	CanvasJSON string    `gorm:"type:text" json:"canvasJson"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+type Chapter struct {
+	ID          string     `gorm:"primaryKey;size:36" json:"id"`
+	WorkID      string     `gorm:"size:36;index;not null" json:"workId"`
+	Idx         int        `gorm:"not null" json:"idx"`
+	Title       string     `gorm:"size:200;not null" json:"title"`
+	Status      string     `gorm:"size:32;not null" json:"status"`
+	Body        string     `gorm:"type:text" json:"body"`
+	Source      string     `gorm:"size:32" json:"source"`
+	NeedsSplit  bool       `json:"needsSplit"`
+	Summary     string     `gorm:"type:text" json:"summary"`
+	Postprocess string     `gorm:"size:32" json:"postprocess"`
+	ConfirmedAt *time.Time `json:"confirmedAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+}
+
+type Character struct {
+	ID           string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID       string    `gorm:"size:36;index;not null" json:"workId"`
+	Name         string    `gorm:"size:80;not null" json:"name"`
+	Role         string    `gorm:"size:80" json:"role"`
+	Bio          string    `gorm:"type:text" json:"bio"`
+	FrozenJSON   string    `gorm:"type:text" json:"frozenJson"`
+	PortraitHint string    `gorm:"size:200" json:"portraitHint"`
+	Source       string    `gorm:"size:32" json:"source"`
+	Status       string    `gorm:"size:32" json:"status"`
+	NeedsReview  bool      `json:"needsReview"`
+	AliasesJSON  string    `gorm:"type:text" json:"aliasesJson"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+type Relation struct {
+	ID        string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID    string    `gorm:"size:36;index;not null" json:"workId"`
+	FromID    string    `gorm:"size:36;index;not null" json:"fromId"`
+	ToID      string    `gorm:"size:36;index;not null" json:"toId"`
+	Kind      string    `gorm:"size:80;not null" json:"kind"`
+	Note      string    `gorm:"type:text" json:"note"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type AgentThread struct {
+	ID        string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID    string    `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID string    `gorm:"size:36" json:"chapterId"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type ChapterVersion struct {
+	ID        string    `gorm:"primaryKey;size:36" json:"id"`
+	ChapterID string    `gorm:"size:36;index;not null" json:"chapterId"`
+	WorkID    string    `gorm:"size:36;index;not null" json:"workId"`
+	Body      string    `gorm:"type:text" json:"body"`
+	Title     string    `gorm:"size:200" json:"title"`
+	Source    string    `gorm:"size:32" json:"source"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Appearance struct {
+	ID          string `gorm:"primaryKey;size:36" json:"id"`
+	WorkID      string `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID   string `gorm:"size:36;index;not null" json:"chapterId"`
+	CharacterID string `gorm:"size:36;index;not null" json:"characterId"`
+	Count       int    `json:"count"`
+	Offset      int    `json:"offset"`
+}
+
+type ImportJob struct {
+	ID             string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID         string    `gorm:"size:36;index;not null" json:"workId"`
+	Status         string    `gorm:"size:32;not null" json:"status"`
+	Step           string    `gorm:"size:32" json:"step"`
+	Text           string    `gorm:"type:text" json:"-"`
+	PartsJSON      string    `gorm:"type:text" json:"-"`
+	ChapterIDsJSON string    `gorm:"type:text" json:"-"`
+	CharIDsJSON    string    `gorm:"type:text" json:"-"`
+	DoneParts      int       `json:"doneParts"`
+	TotalParts     int       `json:"totalParts"`
+	StartIdx       int       `json:"startIdx"`
+	NameCount      int       `json:"nameCount"`
+	Heuristic      bool      `json:"heuristic"`
+	Note           string    `gorm:"type:text" json:"note"`
+	Err            string    `gorm:"column:error;type:text" json:"error,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+type Location struct {
+	ID          string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID      string    `gorm:"size:36;index;not null" json:"workId"`
+	Name        string    `gorm:"size:80;not null" json:"name"`
+	AliasesJSON string    `gorm:"type:text" json:"aliasesJson"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type Event struct {
+	ID         string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID     string    `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID  string    `gorm:"size:36;index;not null" json:"chapterId"`
+	Idx        int       `json:"idx"`
+	Title      string    `gorm:"size:200;not null" json:"title"`
+	Summary    string    `gorm:"type:text" json:"summary"`
+	LocationID string    `gorm:"size:36" json:"locationId"`
+	Source     string    `gorm:"size:32" json:"source"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+type EventCharacter struct {
+	EventID     string `gorm:"primaryKey;size:36" json:"eventId"`
+	CharacterID string `gorm:"primaryKey;size:36" json:"characterId"`
+}
+
+type StateLedger struct {
+	ID          string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID      string    `gorm:"size:36;index;not null" json:"workId"`
+	CharacterID string    `gorm:"size:36;index" json:"characterId"`
+	RelationID  string    `gorm:"size:36" json:"relationId"`
+	ChapterID   string    `gorm:"size:36;index" json:"chapterId"`
+	Field       string    `gorm:"size:64;not null" json:"field"`
+	Value       string    `gorm:"type:text;not null" json:"value"`
+	FromChapter int       `json:"fromChapter"`
+	Source      string    `gorm:"size:32" json:"source"`
+	Status      string    `gorm:"size:32" json:"status"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type NarrativeThread struct {
+	ID             string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID         string    `gorm:"size:36;index;not null" json:"workId"`
+	Title          string    `gorm:"size:200;not null" json:"title"`
+	Kind           string    `gorm:"size:32" json:"kind"`
+	PlantedChapter int       `json:"plantedChapter"`
+	DueChapter     int       `json:"dueChapter"`
+	Status         string    `gorm:"size:32" json:"status"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+type PendingProposal struct {
+	ID          string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID      string    `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID   string    `gorm:"size:36" json:"chapterId"`
+	Kind        string    `gorm:"size:32;not null" json:"kind"`
+	PayloadJSON string    `gorm:"type:text" json:"payloadJson"`
+	Status      string    `gorm:"size:32;not null" json:"status"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type GenerationDraft struct {
+	ID        string    `gorm:"primaryKey;size:36" json:"id"`
+	ThreadID  string    `gorm:"size:36;index;not null" json:"threadId"`
+	WorkID    string    `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID string    `gorm:"size:36;index" json:"chapterId"`
+	Content   string    `gorm:"type:text" json:"content"`
+	Status    string    `gorm:"size:32;not null" json:"status"`
+	CreatedAt time.Time `json:"createdAt"`
+}

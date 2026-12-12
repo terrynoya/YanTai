@@ -1,0 +1,71 @@
+package main
+
+import (
+	"log"
+
+	"github.com/cloudwego/hertz/pkg/app/server"
+
+	"noveleditor/server/internal/config"
+	"noveleditor/server/internal/db"
+	"noveleditor/server/internal/handler"
+	"noveleditor/server/internal/mw"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+	gdb, err := db.Open(cfg.DB.Path)
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+
+	h := server.Default(
+		server.WithHostPorts(cfg.Listen),
+		server.WithMaxRequestBodySize(12*1024*1024),
+	)
+	api := handler.New(gdb, cfg)
+	api.SeedDevWork()
+	h.Use(mw.CORS())
+	h.Use(mw.DevAuth(cfg.DevToken))
+	h.Use(api.LeaseGuard())
+	h.GET("/healthz", api.Healthz)
+
+	v1 := h.Group("/api/v1")
+	v1.GET("/works", api.ListWorks)
+	v1.POST("/works", api.CreateWork)
+	v1.GET("/works/:id", api.GetWork)
+	v1.POST("/works/:id/characters", api.CreateCharacter)
+	v1.POST("/works/:id/relations", api.CreateRelation)
+	v1.POST("/works/:id/chapters", api.CreateChapter)
+	v1.POST("/works/:id/pages", api.CreatePage)
+	v1.POST("/works/:id/import", api.ImportWork)
+	v1.POST("/works/:id/lease", api.TakeLease)
+	v1.GET("/works/:id/review", api.GetReview)
+	v1.GET("/works/:id/timeline", api.GetTimeline)
+	v1.GET("/works/:id/proposals", api.ListProposals)
+	v1.POST("/proposals/:id/accept", api.AcceptProposal)
+	v1.POST("/proposals/:id/reject", api.RejectProposal)
+	v1.POST("/works/:id/threads", api.CreateNarrativeThread)
+	v1.POST("/threads/:id/resolve", api.ResolveThread)
+	v1.POST("/chapters/:id/restore", api.RestoreVersion)
+	v1.PUT("/characters/:id", api.UpdateCharacter)
+	v1.POST("/characters/:id/pin", api.PinCharacter)
+	v1.POST("/characters/:id/ignore", api.IgnoreCharacter)
+	v1.POST("/characters/:id/merge", api.MergeCharacter)
+	v1.POST("/characters/:id/split", api.SplitCharacter)
+	v1.PUT("/pages/:id/canvas", api.PutCanvas)
+	v1.PUT("/chapters/:id", api.UpdateChapter)
+	v1.POST("/chapters/:id/confirm", api.ConfirmChapter)
+	v1.POST("/chapters/:id/reopen", api.ReopenChapter)
+	v1.GET("/chapters/:id/versions", api.ListVersions)
+	v1.GET("/chapters/:id/diff", api.DiffChapter)
+	v1.POST("/agent/threads", api.CreateThread)
+	v1.POST("/agent/threads/:id/run", api.RunThread)
+	v1.POST("/agent/drafts/:id/accept", api.AcceptDraft)
+
+	log.Printf("NovelEditor %s  config=%s  db=%s  llm=%s/%s enabled=%v",
+		cfg.Listen, cfg.Path, cfg.DB.Path, cfg.LLM.Provider, cfg.LLM.Model, api.LLM.Enabled())
+	h.Spin()
+}
