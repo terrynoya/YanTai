@@ -11,13 +11,26 @@ const props = defineProps<{
   body: string
   locked: boolean
   labels: string[]
+  scrollOffset?: number | null
 }>()
-const emit = defineEmits<{ 'update:body': [string] }>()
+const emit = defineEmits<{
+  'update:body': [string]
+  cite: [payload: { from: number; to: number; text: string }]
+}>()
 const host = ref<HTMLDivElement | null>(null)
 let view: EditorView | null = null
 const readOnly = new Compartment()
 const hits = new Compartment()
 let applying = false
+
+const citeBtn = ref<{ show: boolean; top: number; left: number; from: number; to: number; text: string }>({
+  show: false,
+  top: 0,
+  left: 0,
+  from: 0,
+  to: 0,
+  text: '',
+})
 
 const paper = EditorView.theme({
   '&': { height: '100%', background: 'transparent', fontSize: '15px' },
@@ -58,6 +71,43 @@ function hitPlugin(labels: string[]) {
   )
 }
 
+function hideCite() {
+  citeBtn.value.show = false
+}
+
+function syncCite(v: EditorView) {
+  const sel = v.state.selection.main
+  if (sel.empty || sel.to - sel.from < 2) {
+    hideCite()
+    return
+  }
+  const text = v.state.sliceDoc(sel.from, sel.to)
+  if (!text.trim()) {
+    hideCite()
+    return
+  }
+  const start = v.coordsAtPos(sel.from)
+  const wrap = host.value?.getBoundingClientRect()
+  if (!start || !wrap) {
+    hideCite()
+    return
+  }
+  citeBtn.value = {
+    show: true,
+    top: start.top - wrap.top - 36,
+    left: Math.min(Math.max(8, start.left - wrap.left), wrap.width - 100),
+    from: sel.from,
+    to: sel.to,
+    text,
+  }
+}
+
+function citeSelection() {
+  if (!citeBtn.value.show) return
+  emit('cite', { from: citeBtn.value.from, to: citeBtn.value.to, text: citeBtn.value.text })
+  hideCite()
+}
+
 function makeState(doc: string) {
   return EditorState.create({
     doc,
@@ -66,17 +116,46 @@ function makeState(doc: string) {
       markdown(),
       search(),
       highlightSelectionMatches(),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+      keymap.of([
+        ...defaultKeymap,
+        ...historyKeymap,
+        ...searchKeymap,
+        {
+          key: 'Mod-Shift-c',
+          run: (v) => {
+            syncCite(v)
+            if (citeBtn.value.show) citeSelection()
+            return true
+          },
+        },
+      ]),
       paper,
       EditorView.lineWrapping,
       readOnly.of(EditorState.readOnly.of(props.locked)),
       hits.of(hitPlugin(props.labels)),
       EditorView.updateListener.of((u) => {
-        if (!u.docChanged || applying) return
-        emit('update:body', u.state.doc.toString())
+        if (u.docChanged && !applying) emit('update:body', u.state.doc.toString())
+        if (u.selectionSet || u.docChanged) syncCite(u.view)
+      }),
+      EditorView.domEventHandlers({
+        blur: () => {
+          window.setTimeout(hideCite, 180)
+        },
       }),
     ],
   })
+}
+
+function runeOffsetToPos(text: string, runeOff: number) {
+  if (runeOff <= 0) return 0
+  let i = 0
+  let r = 0
+  while (i < text.length && r < runeOff) {
+    const cp = text.codePointAt(i) || 0
+    i += cp > 0xffff ? 2 : 1
+    r++
+  }
+  return Math.min(i, text.length)
 }
 
 function firstHit(doc: string, labels: string[]) {
@@ -89,10 +168,19 @@ function firstHit(doc: string, labels: string[]) {
 }
 
 function scrollHit() {
-  if (!view || !props.labels.length) return
-  const pos = firstHit(view.state.doc.toString(), props.labels)
+  if (!view) return
+  const doc = view.state.doc.toString()
+  let pos = -1
+  if (props.scrollOffset != null && props.scrollOffset >= 0) {
+    pos = runeOffsetToPos(doc, props.scrollOffset)
+  } else if (props.labels.length) {
+    pos = firstHit(doc, props.labels)
+  }
   if (pos < 0) return
-  view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
+  view.dispatch({
+    selection: { anchor: pos, head: Math.min(pos + 1, doc.length) },
+    effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+  })
 }
 
 onMounted(() => {
@@ -131,8 +219,25 @@ watch(
     scrollHit()
   },
 )
+
+watch(
+  () => props.scrollOffset,
+  () => scrollHit(),
+)
 </script>
 
 <template>
-  <div ref="host" class="editor-scroll cm-host" />
+  <div class="cm-wrap">
+    <button
+      v-if="citeBtn.show"
+      class="cite-float"
+      type="button"
+      :style="{ top: citeBtn.top + 'px', left: citeBtn.left + 'px' }"
+      @mousedown.prevent
+      @click="citeSelection"
+    >
+      加入引用
+    </button>
+    <div ref="host" class="editor-scroll cm-host" />
+  </div>
 </template>

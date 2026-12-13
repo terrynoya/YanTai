@@ -7,7 +7,8 @@ export const useWorkStore = defineStore('work', () => {
   const pageId = ref('')
   const chapterId = ref('')
   const highlightLabels = ref<string[]>([])
-  const midView = ref<'canvas' | 'write' | 'timeline'>('canvas')
+  const highlightOffset = ref<number | null>(null)
+  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'cast'>('canvas')
   const error = ref('')
 
   const page = computed(() => bundle.value?.pages.find((p) => p.id === pageId.value) || bundle.value?.pages[0])
@@ -23,6 +24,7 @@ export const useWorkStore = defineStore('work', () => {
     pageId.value = bundle.value.pages.find((p) => p.id === keepPage)?.id || bundle.value.pages[0]?.id || ''
     chapterId.value = bundle.value.chapters.find((c) => c.id === keepCh)?.id || bundle.value.chapters[0]?.id || ''
     highlightLabels.value = []
+    highlightOffset.value = null
   }
 
   function replaceChar(ch: Character) {
@@ -49,9 +51,10 @@ export const useWorkStore = defineStore('work', () => {
     return [...list].sort((a, b) => a.idx - b.idx)
   }
 
-  function jumpTo(chapterIdNext: string, labels: string[]) {
+  function jumpTo(chapterIdNext: string, labels: string[], offset?: number | null) {
     chapterId.value = chapterIdNext
     highlightLabels.value = labels
+    highlightOffset.value = offset != null && offset >= 0 ? offset : null
     midView.value = 'write'
   }
 
@@ -67,6 +70,7 @@ export const useWorkStore = defineStore('work', () => {
     pageId,
     chapterId,
     highlightLabels,
+    highlightOffset,
     midView,
     error,
     page,

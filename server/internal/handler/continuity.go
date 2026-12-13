@@ -454,8 +454,46 @@ func (a *API) ResolveThread(ctx context.Context, c *app.RequestContext) {
 	c.JSON(consts.StatusOK, th)
 }
 
+func (a *API) DeferThread(ctx context.Context, c *app.RequestContext) {
+	var th model.NarrativeThread
+	if err := a.DB.First(&th, "id = ?", c.Param("id")).Error; err != nil {
+		httperr.NotFound(c, "线索不存在")
+		return
+	}
+	var req struct {
+		By int `json:"by"`
+	}
+	_ = c.BindAndValidate(&req)
+	if req.By <= 0 {
+		req.By = 1
+	}
+	if req.By > 20 {
+		req.By = 20
+	}
+	if th.DueChapter <= 0 {
+		th.DueChapter = th.PlantedChapter + req.By
+	} else {
+		th.DueChapter += req.By
+	}
+	if err := a.DB.Save(&th).Error; err != nil {
+		httperr.Internal(c, "延后线索失败")
+		return
+	}
+	c.JSON(consts.StatusOK, th)
+}
+
 func (a *API) threadsForPrompt(workID string, chapterIdx int) []model.NarrativeThread {
 	var list []model.NarrativeThread
-	a.DB.Where("work_id = ? AND status = ? AND planted_chapter < ?", workID, "open", chapterIdx).Order("due_chapter asc").Find(&list)
-	return list
+	a.DB.Where("work_id = ? AND status = ?", workID, "open").Order("due_chapter asc").Find(&list)
+	var out []model.NarrativeThread
+	for _, th := range list {
+		if th.PlantedChapter >= chapterIdx {
+			continue
+		}
+		// 到期/逾期，或未填到期但已种下：写作本章须看到
+		if th.DueChapter <= 0 || th.DueChapter <= chapterIdx {
+			out = append(out, th)
+		}
+	}
+	return out
 }

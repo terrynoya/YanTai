@@ -167,6 +167,22 @@ type NarrativeThread struct {
 	CreatedAt      time.Time `json:"createdAt"`
 }
 
+// ChapterOutline 章纲：作者意图，与正文解耦；写第 N 章时可注入。
+type ChapterOutline struct {
+	ID            string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID        string    `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID     string    `gorm:"size:36;index" json:"chapterId"`
+	Idx           int       `gorm:"not null;index" json:"idx"`
+	Title         string    `gorm:"size:200" json:"title"`
+	Beat          string    `gorm:"type:text" json:"beat"`
+	CastJSON      string    `gorm:"type:text" json:"castJson"`
+	PlacesJSON    string    `gorm:"type:text" json:"placesJson"`
+	ThreadIDsJSON string    `gorm:"type:text" json:"threadIdsJson"`
+	Forbid        string    `gorm:"type:text" json:"forbid"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
 type PendingProposal struct {
 	ID          string    `gorm:"primaryKey;size:36" json:"id"`
 	WorkID      string    `gorm:"size:36;index;not null" json:"workId"`
@@ -185,4 +201,23 @@ type GenerationDraft struct {
 	Content   string    `gorm:"type:text" json:"content"`
 	Status    string    `gorm:"size:32;not null" json:"status"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// WorkSnapshot 作品级命名保存点：冻结当时各章标题与正文（不含画布/关系图 diff）。
+type WorkSnapshot struct {
+	ID        string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID    string    `gorm:"size:36;index;not null" json:"workId"`
+	Label     string    `gorm:"size:120;not null" json:"label"`
+	Note      string    `gorm:"type:text" json:"note"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type WorkSnapshotChapter struct {
+	ID         string `gorm:"primaryKey;size:36" json:"id"`
+	SnapshotID string `gorm:"size:36;index;not null" json:"snapshotId"`
+	ChapterID  string `gorm:"size:36;index;not null" json:"chapterId"`
+	Idx        int    `json:"idx"`
+	Title      string `gorm:"size:200" json:"title"`
+	Status     string `gorm:"size:32" json:"status"`
+	Body       string `gorm:"type:text" json:"body"`
 }

@@ -5,10 +5,12 @@ const token = (import.meta.env.VITE_DEV_TOKEN as string | undefined) || ''
 export class ApiError extends Error {
   code: string
   status: number
-  constructor(message: string, code: string, status: number) {
+  body: any
+  constructor(message: string, code: string, status: number, body?: any) {
     super(message)
     this.code = code
     this.status = status
+    this.body = body ?? null
   }
 }
 
@@ -29,7 +31,7 @@ async function parse<T>(res: Response): Promise<T> {
     const code = err?.code || 'HTTP'
     const message = err?.message || `请求失败 ${res.status}`
     noteLeaseError(code, message)
-    throw new ApiError(message, code, res.status)
+    throw new ApiError(message, code, res.status, data)
   }
   return data as T
 }
@@ -94,6 +96,16 @@ export type WorkBundle = Work & {
   appearances?: Appearance[]
   importJob?: ImportJob
   locations?: { id: string; name: string }[]
+  events?: {
+    id: string
+    chapterId: string
+    idx: number
+    title: string
+    summary: string
+    locationId: string
+    place: string
+    source?: string
+  }[]
 }
 export type StoryThread = {
   id: string

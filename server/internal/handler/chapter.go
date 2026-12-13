@@ -81,11 +81,27 @@ func (a *API) ReopenChapter(ctx context.Context, c *app.RequestContext) {
 	}
 	var later int64
 	a.DB.Model(&model.Chapter{}).Where("work_id = ? AND idx > ? AND status = ?", ch.WorkID, ch.Idx, "confirmed").Count(&later)
+	var laterChapters []model.Chapter
+	a.DB.Select("id", "idx", "title", "status").Where("work_id = ? AND idx > ? AND status = ?", ch.WorkID, ch.Idx, "confirmed").Order("idx asc").Find(&laterChapters)
+	var laterTitles []string
+	for _, lc := range laterChapters {
+		laterTitles = append(laterTitles, "第"+itoa(lc.Idx)+"章《"+lc.Title+"》")
+	}
+	var ledgerN, eventN, threadN, outlineN int64
+	a.DB.Model(&model.StateLedger{}).Where("work_id = ? AND chapter_id = ? AND status = ?", ch.WorkID, ch.ID, "active").Count(&ledgerN)
+	a.DB.Model(&model.Event{}).Where("work_id = ? AND chapter_id = ?", ch.WorkID, ch.ID).Count(&eventN)
+	a.DB.Model(&model.NarrativeThread{}).Where("work_id = ? AND planted_chapter = ? AND status = ?", ch.WorkID, ch.Idx, "open").Count(&threadN)
+	a.DB.Model(&model.ChapterOutline{}).Where("work_id = ? AND chapter_id = ?", ch.WorkID, ch.ID).Count(&outlineN)
 	c.JSON(consts.StatusOK, map[string]any{
 		"chapter": ch,
 		"impact": map[string]any{
 			"laterConfirmed": later,
-			"note":           "已复制确认稿为新草稿。后续已确认章不会自动改正文。",
+			"laterTitles":    laterTitles,
+			"ledgerRows":     ledgerN,
+			"events":         eventN,
+			"openThreads":    threadN,
+			"hasOutline":     outlineN > 0,
+			"note":           "已重开为草稿。后续已确认章与账本不会自动改正文；请人工核对影响清单。",
 		},
 	})
 }
@@ -200,7 +216,8 @@ func (a *API) harvestFromChapter(ch model.Chapter, source string) {
 		existNames = append(existNames, c.Name)
 		existNames = append(existNames, names.Labels(c.Name, c.AliasesJSON)...)
 	}
-	hits := names.ExtractMin(ch.Body, existNames, 40, 1)
+	// 至少出现 2 次才抽新角色，避免「一会儿才」「作上」等碎片一次命中入账
+	hits := names.ExtractMin(ch.Body, existNames, 40, 2)
 	now := time.Now()
 	var created []model.Character
 	for _, hit := range hits {

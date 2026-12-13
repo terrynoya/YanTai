@@ -15,7 +15,11 @@ const canRun = computed(() => !!work.bundle && !agent.running)
 const locked = computed(() => work.chapter?.status === 'confirmed')
 
 async function run() {
-  if (!work.bundle || !work.chapter) return
+  if (!work.bundle) return
+  if (!instruction.value.trim() && !citations.items.length) {
+    agent.error = '请输入指示，或先放入引用再执行。'
+    return
+  }
   agent.running = true
   agent.resetRun()
   abort.value?.abort()
@@ -24,32 +28,44 @@ async function run() {
     if (!agent.threadId) {
       const th = await api.post<AgentThread>('/api/v1/agent/threads', {
         workId: work.bundle.id,
-        chapterId: work.chapter.id,
+        chapterId: work.chapter?.id || '',
       })
       agent.threadId = th.id
     }
     await readSSE(
       `/api/v1/agent/threads/${agent.threadId}/run`,
       {
-        chapterId: work.chapter.id,
-        writingChapterIndex: work.chapter.idx,
-        instruction: instruction.value,
+        chapterId: work.chapter?.id || '',
+        writingChapterIndex: work.chapter?.idx || 0,
+        instruction: instruction.value.trim(),
         citationIds: citations.items.map((c) => c.id),
-        maxChars: 1800,
-        stage: 'write',
       },
       (event, data) => {
-        if (event === 'bind') agent.bind = data
-        if (event === 'step') agent.steps.push({ kind: data.kind, text: data.text })
+        if (event === 'step') agent.steps.push({ kind: data.kind || 'step', text: data.text || '' })
+        if (event === 'tool') {
+          const label =
+            data.status === 'call'
+              ? `→ ${data.name}${data.summary ? ' · ' + data.summary : ''}`
+              : data.status === 'err'
+                ? `✗ ${data.name}：${data.summary || '失败'}`
+                : `✓ ${data.name}：${data.summary || '完成'}`
+          agent.steps.push({ kind: 'tool', text: label })
+        }
         if (event === 'delta') agent.preview += data.text || ''
         if (event === 'draft') {
-          agent.draftId = data.draftId
+          agent.draftId = data.draftId || ''
           if (data.content) agent.preview = data.content
         }
-        if (event === 'error') agent.error = data.message || '生成失败'
+        if (event === 'done') {
+          if (data.mutated) agent.mutated = true
+        }
+        if (event === 'error') agent.error = data.message || '执行失败'
       },
       abort.value.signal,
     )
+    if (agent.mutated && work.bundle) {
+      await work.load(work.bundle.id)
+    }
   } catch (e: any) {
     if (e?.name !== 'AbortError') agent.error = e.message || String(e)
   } finally {
@@ -67,57 +83,46 @@ async function accept(mode: 'append' | 'replace') {
   work.replaceChapter(res.chapter)
   work.midView = 'write'
   if (work.bundle) await work.load(work.bundle.id)
-}
-
-async function saveBody() {
-  if (!work.chapter) return
-  const ch = await api.put<Chapter>(`/api/v1/chapters/${work.chapter.id}`, { body: work.chapter.body })
-  work.replaceChapter(ch)
-  if (work.bundle) await work.load(work.bundle.id)
+  agent.draftId = ''
 }
 </script>
 
 <template>
   <aside class="pane agent">
-    <div class="pane-h">AGENT · 始终在侧</div>
-    <div class="side-section task-list">
-      <div class="hint" style="margin-bottom: 6px">任务</div>
-      <div v-if="agent.running" class="item active">
-        <span>生成第{{ work.chapter?.idx || '?' }}章预览</span>
-        <small>进行中</small>
-      </div>
-      <div v-else-if="agent.draftId" class="item">
-        <span>预览待写入本章</span>
-        <small>待采纳</small>
-      </div>
-      <p v-else class="hint">没有进行中的生成</p>
-    </div>
+    <div class="pane-h">AGENT</div>
     <div class="chips">
-      <span v-if="!citations.items.length" class="hint">在画布拖出选框，角色会进入引用篮。服务端会重新读库快照。</span>
-      <span v-for="c in citations.items" :key="c.id" class="chip">
+      <span v-if="!citations.items.length" class="hint">
+        引用：画布框选、正文划词、章节/地点/事件。材料边界靠芯片，不另开预告单。
+      </span>
+      <span v-for="c in citations.items" :key="c.id" class="chip" :title="c.preview || c.label">
         {{ c.label }}
         <button type="button" @click="citations.remove(c.id)">×</button>
       </span>
     </div>
     <div class="composer">
-      <textarea v-model="instruction" placeholder="本章任务，例如：扩写灯塔一夜，保持两人尚未摊牌。" />
+      <textarea
+        v-model="instruction"
+        placeholder="指示 Agent，例如：在角色库增加程野（法医）、林晚（记者）；或扩写码头一夜。"
+        @keydown.ctrl.enter="run"
+      />
       <div class="form-row">
-        <button :disabled="!canRun" type="button" @click="run">生成预览</button>
+        <button :disabled="!canRun" type="button" @click="run">执行</button>
         <button v-if="agent.running" class="ghost" type="button" @click="stop">停止</button>
-        <button class="ghost" type="button" :disabled="!agent.draftId || locked" @click="accept('append')">写入本章</button>
-        <button class="ghost" type="button" :disabled="!agent.draftId || locked" @click="accept('replace')">覆盖本章</button>
+        <button class="ghost" type="button" :disabled="!agent.draftId || locked" @click="accept('append')">
+          写入本章
+        </button>
+        <button class="ghost" type="button" :disabled="!agent.draftId || locked" @click="accept('replace')">
+          覆盖本章
+        </button>
       </div>
-      <p v-if="locked" class="hint">本章已确认。预览可继续生成，但须先「重开修改」才能写入正文。</p>
+      <p v-if="agent.draftId && !locked" class="hint">有正文草稿待采纳。</p>
+      <p v-if="locked" class="hint">本章已确认。可继续执行其他操作；写入正文须先「重开修改」。</p>
     </div>
     <p v-if="agent.error" class="err">{{ agent.error }}</p>
     <div class="think">
-      <div v-if="agent.bind" class="bind">{{ agent.bind.text }}</div>
       <div v-for="(s, i) in agent.steps" :key="i" class="step">{{ s.text }}</div>
       <div v-if="agent.preview" class="preview">{{ agent.preview }}</div>
-      <p v-else class="hint">思考与预览会出现在这里。生成不会自动覆盖正文。</p>
-    </div>
-    <div class="side-section">
-      <button class="ghost" type="button" :disabled="locked" @click="saveBody">保存手改正文</button>
+      <p v-else-if="!agent.steps.length" class="hint">步骤与工具结果会出现在这里。</p>
     </div>
   </aside>
 </template>

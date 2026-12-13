@@ -26,6 +26,18 @@ type workBundle struct {
 	Appearances   []appearanceView  `json:"appearances"`
 	ImportJob     *importJobView    `json:"importJob,omitempty"`
 	Locations     []model.Location  `json:"locations"`
+	Events        []eventView       `json:"events"`
+}
+
+type eventView struct {
+	ID         string `json:"id"`
+	ChapterID  string `json:"chapterId"`
+	Idx        int    `json:"idx"`
+	Title      string `json:"title"`
+	Summary    string `json:"summary"`
+	LocationID string `json:"locationId"`
+	Place      string `json:"place"`
+	Source     string `json:"source"`
 }
 
 type appearanceView struct {
@@ -182,6 +194,20 @@ func (a *API) bundle(w model.Work) (workBundle, error) {
 	}
 	if err := a.DB.Where("work_id = ?", w.ID).Order("name asc").Find(&out.Locations).Error; err != nil {
 		return out, err
+	}
+	var events []model.Event
+	if err := a.DB.Where("work_id = ?", w.ID).Order("idx asc").Find(&events).Error; err != nil {
+		return out, err
+	}
+	locName := map[string]string{}
+	for _, l := range out.Locations {
+		locName[l.ID] = l.Name
+	}
+	for _, e := range events {
+		out.Events = append(out.Events, eventView{
+			ID: e.ID, ChapterID: e.ChapterID, Idx: e.Idx, Title: e.Title,
+			Summary: e.Summary, LocationID: e.LocationID, Place: locName[e.LocationID], Source: e.Source,
+		})
 	}
 	return out, nil
 }

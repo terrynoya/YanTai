@@ -40,6 +40,9 @@ func Open(path string) (*gorm.DB, error) {
 		&model.StateLedger{},
 		&model.NarrativeThread{},
 		&model.PendingProposal{},
+		&model.WorkSnapshot{},
+		&model.WorkSnapshotChapter{},
+		&model.ChapterOutline{},
 	); err != nil {
 		return nil, err
 	}

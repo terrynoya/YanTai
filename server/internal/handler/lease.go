@@ -17,6 +17,7 @@ import (
 const leaseTTL = 5 * time.Minute
 
 var errLeaseStolen = errors.New("lease stolen")
+var errBindChanged = errors.New("bind changed")
 
 func (a *API) TakeLease(ctx context.Context, c *app.RequestContext) {
 	work, err := a.loadWork(c.Param("id"))
@@ -104,6 +105,11 @@ func (a *API) resolveWorkID(c *app.RequestContext) string {
 		var th model.NarrativeThread
 		if a.DB.First(&th, "id = ?", param).Error == nil {
 			return th.WorkID
+		}
+	case strings.Contains(path, "/snapshots/"):
+		var snap model.WorkSnapshot
+		if a.DB.First(&snap, "id = ?", param).Error == nil {
+			return snap.WorkID
 		}
 	case strings.Contains(path, "/works/"):
 		return param

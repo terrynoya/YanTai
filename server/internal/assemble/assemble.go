@@ -17,10 +17,23 @@ type Input struct {
 	FutureSkipped int
 	Characters    []model.Character
 	Relations     []model.Relation
+	Locations     []model.Location
+	Events        []model.Event
+	CitedChapters []model.Chapter
+	Passages      []Passage
+	Outline       *Outline
 	Instruction   string
 	MaxChars      int
 	Ledger        []Fact
 	Threads       []Thread
+	CheckOnly     bool
+}
+
+type Outline struct {
+	Beat   string
+	Cast   []string
+	Places []string
+	Forbid string
 }
 
 type Fact struct {
@@ -30,8 +43,17 @@ type Fact struct {
 }
 
 type Thread struct {
-	Title string
-	Due   int
+	Title   string
+	Due     int
+	Overdue bool
+}
+
+type Passage struct {
+	ChapterIdx int
+	Title      string
+	Text       string
+	From       int
+	To         int
 }
 
 type Cite struct {
@@ -56,18 +78,97 @@ type Bind struct {
 	Text          string `json:"text"`
 }
 
+// MaterialBrief 给 Agent 执行器用：只列引用与章纲事实，不含「去写正文」口吻。
+func MaterialBrief(in Input) string {
+	var u strings.Builder
+	u.WriteString("作品：《" + in.Work.Title + "》")
+	if in.Work.Genre != "" {
+		u.WriteString("　类型：" + in.Work.Genre)
+	}
+	u.WriteString("\n")
+	if in.Chapter != nil {
+		u.WriteString(fmt.Sprintf("当前章：第 %d 章《%s》（%s）\n", in.Chapter.Idx, in.Chapter.Title, in.Chapter.Status))
+	}
+	if in.Outline != nil && (strings.TrimSpace(in.Outline.Beat) != "" || len(in.Outline.Cast) > 0 || strings.TrimSpace(in.Outline.Forbid) != "") {
+		u.WriteString("【章纲】")
+		if strings.TrimSpace(in.Outline.Beat) != "" {
+			u.WriteString(" 节拍：" + in.Outline.Beat)
+		}
+		if len(in.Outline.Cast) > 0 {
+			u.WriteString(" 计划出场：" + strings.Join(in.Outline.Cast, "、"))
+		}
+		if len(in.Outline.Places) > 0 {
+			u.WriteString(" 地点：" + strings.Join(in.Outline.Places, "、"))
+		}
+		if strings.TrimSpace(in.Outline.Forbid) != "" {
+			u.WriteString(" 禁写：" + in.Outline.Forbid)
+		}
+		u.WriteString("\n")
+	}
+	if len(in.Characters) > 0 {
+		u.WriteString("【引用角色】")
+		for i, ch := range in.Characters {
+			if i > 0 {
+				u.WriteString("、")
+			}
+			u.WriteString(ch.Name)
+			if ch.Role != "" {
+				u.WriteString("(" + ch.Role + ")")
+			}
+		}
+		u.WriteString("\n")
+	}
+	if len(in.Locations) > 0 {
+		u.WriteString("【引用地点】")
+		for i, loc := range in.Locations {
+			if i > 0 {
+				u.WriteString("、")
+			}
+			u.WriteString(loc.Name)
+		}
+		u.WriteString("\n")
+	}
+	if len(in.Events) > 0 {
+		u.WriteString("【引用事件】")
+		for i, ev := range in.Events {
+			if i > 0 {
+				u.WriteString("、")
+			}
+			u.WriteString(fmt.Sprintf("第%d章·%s", ev.Idx, ev.Title))
+		}
+		u.WriteString("\n")
+	}
+	if len(in.Passages) > 0 {
+		u.WriteString(fmt.Sprintf("【引用正文选区】%d 段\n", len(in.Passages)))
+	}
+	if len(in.CitedChapters) > 0 {
+		u.WriteString(fmt.Sprintf("【引用章节】%d 章\n", len(in.CitedChapters)))
+	}
+	if u.Len() < 20 {
+		u.WriteString("（本轮无引用材料）\n")
+	}
+	return u.String()
+}
+
 func Messages(in Input) []llm.Message {
 	maxChars := in.MaxChars
 	if maxChars <= 0 {
 		maxChars = 2500
 	}
 	var b strings.Builder
-	b.WriteString("你是长篇网文的写作助手，只根据给定设定与本章任务写正文。\n")
-	b.WriteString("禁止发明未给出的人物姓名、未给出的关系反转、以及未授权的死亡。\n")
-	b.WriteString("不要把设定条目原样贴进正文。不要写未来章剧情。\n")
-	b.WriteString("冻结项必须遵守，不得改名、改死、改核心设定。未校对角色不得当成已钉死事实。\n")
-	b.WriteString("上一章窗口若给出，只来自确认稿；不得使用未提供的后续章节。\n")
-	b.WriteString(fmt.Sprintf("本次最多约 %d 字。\n", maxChars))
+	if in.CheckOnly {
+		b.WriteString("你是长篇一致性检查助手。只分析、不写正文、不改设定。\n")
+		b.WriteString("对照钉死设定、章纲、线索任务与已入账事实，列出可能矛盾；每条用短句说明，并标注依据（设定/第几章/线索）。\n")
+		b.WriteString("若无明显问题，明确写「未发现硬性矛盾」。不要扩写情节。\n")
+	} else {
+		b.WriteString("你是长篇网文的写作助手，只根据给定设定与本章任务写正文。\n")
+		b.WriteString("禁止发明未给出的人物姓名、未给出的关系反转、以及未授权的死亡。\n")
+		b.WriteString("不要把设定条目原样贴进正文。不要写未来章剧情。\n")
+		b.WriteString("冻结项必须遵守，不得改名、改死、改核心设定。未校对角色不得当成已钉死事实。\n")
+		b.WriteString("上一章窗口若给出，只来自确认稿；不得使用未提供的后续章节。\n")
+		b.WriteString("若给出本章章纲，情节须服务章纲节拍与禁写项；不得无视计划出场名单擅自换主角。\n")
+		b.WriteString(fmt.Sprintf("本次最多约 %d 字。\n", maxChars))
+	}
 	sys := b.String()
 
 	var u strings.Builder
@@ -92,6 +193,27 @@ func Messages(in Input) []llm.Message {
 	if in.FutureSkipped > 0 {
 		u.WriteString(fmt.Sprintf("已跳过之后 %d 章，不注入未来剧情。\n", in.FutureSkipped))
 	}
+	if in.Outline != nil && (strings.TrimSpace(in.Outline.Beat) != "" || len(in.Outline.Cast) > 0 || strings.TrimSpace(in.Outline.Forbid) != "") {
+		u.WriteString("\n【本章章纲 · 作者意图】\n")
+		if strings.TrimSpace(in.Outline.Beat) != "" {
+			u.WriteString("节拍：" + in.Outline.Beat + "\n")
+		}
+		if len(in.Outline.Cast) > 0 {
+			u.WriteString("计划出场：" + strings.Join(in.Outline.Cast, "、") + "\n")
+		}
+		if len(in.Outline.Places) > 0 {
+			u.WriteString("计划地点：" + strings.Join(in.Outline.Places, "、") + "\n")
+		}
+		if strings.TrimSpace(in.Outline.Forbid) != "" {
+			u.WriteString("禁写：" + in.Outline.Forbid + "\n")
+		}
+	}
+	if len(in.Passages) > 0 {
+		u.WriteString("\n【引用正文选区 · 服务端按偏移重读】\n")
+		for _, p := range in.Passages {
+			u.WriteString(fmt.Sprintf("- 第 %d 章《%s》[%d:%d]\n%s\n", p.ChapterIdx, p.Title, p.From, p.To, clip(p.Text, 1200)))
+		}
+	}
 	if len(in.Characters) > 0 {
 		u.WriteString("\n【引用角色 · 服务端快照】\n")
 		for _, ch := range in.Characters {
@@ -114,14 +236,38 @@ func Messages(in Input) []llm.Message {
 			}
 		}
 	}
+	if len(in.Locations) > 0 {
+		u.WriteString("\n【引用地点 · 服务端快照】\n")
+		for _, loc := range in.Locations {
+			u.WriteString("- " + loc.Name + "\n")
+		}
+	}
+	if len(in.Events) > 0 {
+		u.WriteString("\n【引用事件 · 服务端快照】\n")
+		for _, ev := range in.Events {
+			u.WriteString(fmt.Sprintf("- 第 %d 章《%s》", ev.Idx, ev.Title))
+			if strings.TrimSpace(ev.Summary) != "" {
+				u.WriteString("：" + clip(ev.Summary, 400))
+			}
+			u.WriteString("\n")
+		}
+	}
 	if len(in.Threads) > 0 {
 		u.WriteString("\n【未回收线索 · 写到本章须交代或推进】\n")
 		for _, th := range in.Threads {
 			u.WriteString(fmt.Sprintf("- %s", th.Title))
-			if th.Due > 0 {
+			if th.Overdue {
+				u.WriteString(fmt.Sprintf("〔已逾期，原定第 %d 章〕", th.Due))
+			} else if th.Due > 0 {
 				u.WriteString(fmt.Sprintf("（建议第 %d 章到期）", th.Due))
 			}
 			u.WriteString("\n")
+		}
+	}
+	if len(in.CitedChapters) > 0 {
+		u.WriteString("\n【引用章节 · 服务端窗口】\n")
+		for _, ch := range in.CitedChapters {
+			u.WriteString(fmt.Sprintf("- 第 %d 章《%s》\n%s\n", ch.Idx, ch.Title, clip(ch.Body, 1800)))
 		}
 	}
 	if len(in.Ledger) > 0 {
@@ -203,26 +349,54 @@ func Explain(in Input) Bind {
 	if n := len(in.Ledger); n > 0 {
 		t.WriteString(fmt.Sprintf("已注入 %d 条早于本章的入账事实。", n))
 	}
+	if in.Outline != nil && strings.TrimSpace(in.Outline.Beat) != "" {
+		t.WriteString("已注入本章章纲。")
+	}
 	if n := len(in.Threads); n > 0 {
 		t.WriteString(fmt.Sprintf("未回收线索 %d 条须在本章推进。", n))
 	}
-	if len(b.Citations) == 0 {
-		t.WriteString("引用篮为空，未注入角色快照。")
-	} else {
-		t.WriteString("引用快照：")
-		for i, c := range b.Citations {
-			if i > 0 {
-				t.WriteString("、")
-			}
-			t.WriteString(c.Name)
-			if c.Pending {
-				t.WriteString("〔未校对〕")
-			}
-			if len(c.Frozen) > 0 {
-				t.WriteString("〔冻结〕")
-			}
+	if in.CheckOnly {
+		t.WriteString("模式：只检查不写正文。")
+	}
+	if n := len(in.Passages); n > 0 {
+		t.WriteString(fmt.Sprintf("正文选区 %d 段。", n))
+	}
+	if n := len(in.Locations); n > 0 {
+		t.WriteString(fmt.Sprintf("地点 %d 处。", n))
+	}
+	if n := len(in.Events); n > 0 {
+		t.WriteString(fmt.Sprintf("事件 %d 条。", n))
+	}
+	if n := len(in.CitedChapters); n > 0 {
+		t.WriteString(fmt.Sprintf("引用章节 %d 章。", n))
+	}
+	parts := []string{}
+	for _, c := range b.Citations {
+		name := c.Name
+		if c.Pending {
+			name += "〔未校对〕"
 		}
-		t.WriteString("。")
+		if len(c.Frozen) > 0 {
+			name += "〔冻结〕"
+		}
+		parts = append(parts, name)
+	}
+	for _, p := range in.Passages {
+		parts = append(parts, fmt.Sprintf("选区·第%d章", p.ChapterIdx))
+	}
+	for _, loc := range in.Locations {
+		parts = append(parts, "地点·"+loc.Name)
+	}
+	for _, ev := range in.Events {
+		parts = append(parts, "事件·"+ev.Title)
+	}
+	for _, ch := range in.CitedChapters {
+		parts = append(parts, fmt.Sprintf("第%d章", ch.Idx))
+	}
+	if len(parts) == 0 {
+		t.WriteString("引用篮为空。")
+	} else {
+		t.WriteString("引用：" + strings.Join(parts, "、") + "。")
 	}
 	b.Text = t.String()
 	return b

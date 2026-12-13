@@ -72,3 +72,45 @@ func TestExtractSpeechNames(t *testing.T) {
 		t.Fatal("stopword leaked")
 	}
 }
+
+func TestRejectProseFragments(t *testing.T) {
+	if LooksLikeName("会儿才") || LooksLikeName("作上") || LooksLikeName("一会儿") {
+		t.Fatal("fragment passed LooksLikeName")
+	}
+	text := "过一会儿才说道：「行。」便签作上的字很淡。程野说道：「嗯。」程野问道：「走？」"
+	hits := ExtractMin(text, nil, 20, 1)
+	got := map[string]int{}
+	for _, h := range hits {
+		got[h.Name] = h.Count
+	}
+	for _, junk := range []string{"会儿才", "作上", "一会儿"} {
+		if _, ok := got[junk]; ok {
+			t.Fatalf("junk %s in %v", junk, got)
+		}
+	}
+	if got["程野"] < 1 {
+		t.Fatalf("missed 程野: %v", got)
+	}
+}
+
+func TestRejectOfficeNounsAndMotion(t *testing.T) {
+	for _, junk := range []string{"探出头", "公司", "咖啡"} {
+		if LooksLikeName(junk) {
+			t.Fatalf("LooksLikeName(%s)=true", junk)
+		}
+	}
+	text := "门缝里探出头说：「谁？」是公司的安排。是咖啡的味道。林晚的字很淡。林晚发来消息。程野没说话。程野皱了皱眉。"
+	hits := ExtractMin(text, nil, 20, 1)
+	got := map[string]int{}
+	for _, h := range hits {
+		got[h.Name] = h.Count
+	}
+	for _, junk := range []string{"探出头", "公司", "咖啡"} {
+		if _, ok := got[junk]; ok {
+			t.Fatalf("junk %s in %v", junk, got)
+		}
+	}
+	if got["林晚"] < 1 || got["程野"] < 1 {
+		t.Fatalf("missed leads: %v", got)
+	}
+}

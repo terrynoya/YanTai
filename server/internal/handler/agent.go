@@ -3,8 +3,8 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +15,7 @@ import (
 	"noveleditor/server/internal/assemble"
 	"noveleditor/server/internal/httperr"
 	"noveleditor/server/internal/id"
+	"noveleditor/server/internal/llm"
 	"noveleditor/server/internal/model"
 )
 
@@ -55,7 +56,6 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		Instruction         string   `json:"instruction"`
 		CitationIDs         []string `json:"citationIds"`
 		MaxChars            int      `json:"maxChars"`
-		Stage               string   `json:"stage"`
 	}
 	if err := c.BindAndValidate(&req); err != nil {
 		httperr.BadRequest(c, "请求体无效")
@@ -107,15 +107,15 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		a.DB.Model(&model.Chapter{}).Where("work_id = ? AND idx > ?", work.ID, chapter.Idx).Count(&futureSkipped)
 	}
 
-	charIDs, relIDs := splitCitations(req.CitationIDs)
+	parsed := splitCitations(req.CitationIDs)
 	var chars []model.Character
-	if len(charIDs) > 0 {
-		a.DB.Where("work_id = ? AND id IN ?", work.ID, charIDs).Find(&chars)
+	if len(parsed.Chars) > 0 {
+		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Chars).Find(&chars)
 		chars = dropIgnored(chars)
 	}
 	var rels []model.Relation
-	if len(relIDs) > 0 {
-		a.DB.Where("work_id = ? AND id IN ?", work.ID, relIDs).Find(&rels)
+	if len(parsed.Rels) > 0 {
+		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Rels).Find(&rels)
 		var extra []string
 		for _, r := range rels {
 			extra = append(extra, r.FromID, r.ToID)
@@ -138,12 +138,70 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 			}
 		}
 	}
+	var locs []model.Location
+	if len(parsed.Locs) > 0 {
+		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Locs).Find(&locs)
+	}
+	var events []model.Event
+	if len(parsed.Events) > 0 {
+		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Events).Find(&events)
+	}
+	var citedChapters []model.Chapter
+	if len(parsed.Chapters) > 0 {
+		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Chapters).Find(&citedChapters)
+		// 写作章正文已在前文窗口，引用本章时只保留摘要感，避免整章双份。
+		if chapterPtr != nil {
+			for i := range citedChapters {
+				if citedChapters[i].ID == chapterPtr.ID {
+					citedChapters[i].Body = clipSummary(citedChapters[i].Summary, citedChapters[i].Body, 600)
+				}
+			}
+		}
+	}
+	passages := a.loadPassages(work.ID, parsed.Passages)
 
-	citedIDs := make([]string, 0, len(chars))
 	nameOf := map[string]string{}
 	for _, ch := range chars {
-		citedIDs = append(citedIDs, ch.ID)
 		nameOf[ch.ID] = ch.Name
+	}
+	var outlineFact *assemble.Outline
+	if chapterPtr != nil {
+		if o := a.outlineForChapter(work.ID, chapterPtr.ID, chapterPtr.Idx); o != nil {
+			cast := decodeStringSlice(o.CastJSON)
+			for _, cid := range cast {
+				found := false
+				for _, ch := range chars {
+					if ch.ID == cid {
+						found = true
+						break
+					}
+				}
+				if found {
+					continue
+				}
+				var chx model.Character
+				if a.DB.First(&chx, "id = ? AND work_id = ?", cid, work.ID).Error == nil {
+					normalizeChar(&chx)
+					if chx.Status != "ignored" {
+						chars = append(chars, chx)
+						nameOf[chx.ID] = chx.Name
+					}
+				}
+			}
+			var castNames []string
+			for _, cid := range cast {
+				if nameOf[cid] != "" {
+					castNames = append(castNames, nameOf[cid])
+				}
+			}
+			outlineFact = &assemble.Outline{
+				Beat: o.Beat, Cast: castNames, Places: decodeStringSlice(o.PlacesJSON), Forbid: o.Forbid,
+			}
+		}
+	}
+	citedIDs := make([]string, 0, len(chars))
+	for _, ch := range chars {
+		citedIDs = append(citedIDs, ch.ID)
 	}
 	var facts []assemble.Fact
 	if chapterPtr != nil {
@@ -160,8 +218,18 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 	var threadFacts []assemble.Thread
 	if chapterPtr != nil {
 		for _, th := range a.threadsForPrompt(work.ID, chapter.Idx) {
-			threadFacts = append(threadFacts, assemble.Thread{Title: th.Title, Due: th.DueChapter})
+			threadFacts = append(threadFacts, assemble.Thread{
+				Title: th.Title, Due: th.DueChapter,
+				Overdue: th.DueChapter > 0 && th.DueChapter < chapter.Idx,
+			})
 		}
+	}
+	maxChars := req.MaxChars
+	if maxChars < 400 {
+		maxChars = 1800
+	}
+	if maxChars > 8000 {
+		maxChars = 8000
 	}
 	in := assemble.Input{
 		Work:          work,
@@ -170,81 +238,198 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		FutureSkipped: int(futureSkipped),
 		Characters:    chars,
 		Relations:     rels,
+		Locations:     locs,
+		Events:        events,
+		CitedChapters: citedChapters,
+		Passages:      passages,
+		Outline:       outlineFact,
 		Instruction:   req.Instruction,
-		MaxChars:      req.MaxChars,
+		MaxChars:      maxChars,
 		Ledger:        facts,
 		Threads:       threadFacts,
 	}
-	msgs := assemble.Messages(in)
 	bind := assemble.Explain(in)
-	fp := sourceFingerprint(chapterPtr, chars)
+	fp := sourceFingerprint(chapterPtr, chars, rels, req.CitationIDs)
 
 	c.SetStatusCode(consts.StatusOK)
 	s := sse.NewStream(c)
-	_ = writeSSE(s, "bind", bind)
 	_ = writeSSE(s, "step", map[string]any{"kind": "plan", "text": bind.Text})
-	_ = writeSSE(s, "step", map[string]any{"kind": "write", "text": "开始生成预览正文（不会自动覆盖本章）。"})
+	if len(req.CitationIDs) == 0 {
+		_ = writeSSE(s, "step", map[string]any{
+			"kind": "warn",
+			"text": "引用篮为空：建角色等库操作仍可执行；若要写戏，建议先框选/划词引用。",
+		})
+	}
 
 	leaseID := string(c.GetHeader("X-Lease-Id"))
-	var full strings.Builder
-	n := 0
-	streamCtx := ctx
-	text, err := a.LLM.Stream(streamCtx, msgs, func(delta string) error {
-		full.WriteString(delta)
-		n++
-		if n%32 == 0 && !a.leaseValid(work.ID, leaseID) {
-			return errLeaseStolen
+	rc := &agentRunCtx{
+		API: a, Work: work, Chapter: chapterPtr, ThreadID: th.ID, LeaseID: leaseID,
+		Parsed: parsed, FP: fp, Citations: req.CitationIDs, Assemble: in, Stream: s, Ctx: ctx,
+	}
+
+	instr := strings.TrimSpace(req.Instruction)
+	intent := detectInstructionIntent(instr)
+	if instr == "" {
+		instr = "请根据【作者指示】缺失时的默认：只汇报可用工具，不要擅自起草正文。"
+		intent = "general"
+	}
+	brief := assemble.MaterialBrief(in)
+	msgs := []llm.Message{
+		{Role: "system", Content: agentSystemPrompt(intent)},
+		{Role: "user", Content: "【引用摘要】\n" + brief + "\n【作者指示】（必须优先执行）\n" + instr},
+	}
+	tools := filterToolsForIntent(agentToolSpecs(), intent)
+	_ = writeSSE(s, "step", map[string]any{"kind": "intent", "text": "任务意图：" + intentLabel(intent)})
+	mutated := false
+	const maxRounds = 8
+	for round := 0; round < maxRounds; round++ {
+		if !a.leaseValid(work.ID, leaseID) {
+			_ = writeSSE(s, "error", map[string]any{"message": "作品已在别处打开"})
+			return
 		}
-		return writeSSE(s, "delta", map[string]any{"text": delta})
-	})
-	if errors.Is(err, errLeaseStolen) {
-		_ = writeSSE(s, "error", map[string]any{"message": "作品已在别处打开"})
-		return
-	}
-	if err != nil {
-		_ = writeSSE(s, "error", map[string]any{"message": "生成已中止"})
-		return
-	}
-	if text == "" {
-		text = full.String()
-	}
-	if chapterPtr != nil {
-		var nowCh model.Chapter
-		if err := a.DB.First(&nowCh, "id = ?", chapterPtr.ID).Error; err == nil {
-			chapterPtr = &nowCh
+		if a.bindChanged(chapterPtr, parsed, fp) {
+			_ = writeSSE(s, "step", map[string]any{"kind": "abort", "text": httperr.Message(httperr.BindChanged)})
+			_ = writeSSE(s, "error", map[string]any{"code": httperr.BindChanged, "message": httperr.Message(httperr.BindChanged)})
+			return
+		}
+		res, err := a.LLM.Chat(ctx, msgs, tools)
+		if err != nil {
+			_ = writeSSE(s, "error", map[string]any{"message": err.Error()})
+			return
+		}
+		if len(res.ToolCalls) == 0 {
+			// 建角色意图但模型只回了话：服务端兜底创建，避免引用在篮时误写成正文
+			if intent == "create_character" && round == 0 {
+				for _, call := range fallbackCreateCharacterCalls(instr) {
+					_ = writeSSE(s, "tool", map[string]any{
+						"name": call.Function.Name, "args": call.Function.Arguments, "status": "call",
+						"summary": "兜底调用 " + call.Function.Name,
+					})
+					out := rc.execTool(call.Function.Name, call.Function.Arguments)
+					if out.Mutated {
+						mutated = true
+					}
+					st := "ok"
+					if !out.OK {
+						st = "err"
+					}
+					_ = writeSSE(s, "tool", map[string]any{
+						"name": call.Function.Name, "status": st, "summary": out.Summary, "data": out.Data,
+					})
+				}
+				_ = writeSSE(s, "delta", map[string]any{"text": "已按指示在角色库添加角色（模型未调工具，已兜底执行）。"})
+				_ = writeSSE(s, "step", map[string]any{"kind": "done", "text": "执行结束"})
+				_ = writeSSE(s, "done", map[string]any{"ok": true, "mutated": mutated})
+				return
+			}
+			if res.Content != "" {
+				_ = writeSSE(s, "delta", map[string]any{"text": res.Content})
+			}
+			_ = writeSSE(s, "step", map[string]any{"kind": "done", "text": "执行结束"})
+			_ = writeSSE(s, "done", map[string]any{"ok": true, "mutated": mutated})
+			return
+		}
+		msgs = append(msgs, llm.Message{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls})
+		for _, call := range res.ToolCalls {
+			name := call.Function.Name
+			_ = writeSSE(s, "tool", map[string]any{
+				"name": name, "args": call.Function.Arguments, "status": "call",
+				"summary": "调用 " + name,
+			})
+			out := rc.execTool(name, call.Function.Arguments)
+			if out.Mutated {
+				mutated = true
+			}
+			status := "ok"
+			if !out.OK {
+				status = "err"
+			}
+			_ = writeSSE(s, "tool", map[string]any{
+				"name": name, "status": status, "summary": out.Summary, "data": out.Data,
+			})
+			content := out.Content
+			if content == "" {
+				content = out.Summary
+			}
+			msgs = append(msgs, llm.Message{
+				Role: "tool", ToolCallID: call.ID, Name: name, Content: content,
+			})
 		}
 	}
-	if len(chars) > 0 {
-		ids := make([]string, 0, len(chars))
-		for _, ch := range chars {
-			ids = append(ids, ch.ID)
-		}
-		a.DB.Where("id IN ?", ids).Find(&chars)
-	}
-	aborted := sourceFingerprint(chapterPtr, chars) != fp
-	if aborted {
-		_ = writeSSE(s, "error", map[string]any{"code": httperr.BindChanged, "message": httperr.Message(httperr.BindChanged)})
-	}
-	draft := model.GenerationDraft{
-		ID: id.New(), ThreadID: th.ID, WorkID: work.ID, ChapterID: req.ChapterID,
-		Content: text, Status: map[bool]string{true: "recovery", false: "preview"}[aborted], CreatedAt: time.Now(),
-	}
-	if err := a.DB.Create(&draft).Error; err != nil {
-		_ = writeSSE(s, "error", map[string]any{"message": "保存预览失败"})
-		return
-	}
-	_ = writeSSE(s, "draft", map[string]any{"draftId": draft.ID, "content": draft.Content, "chapterId": draft.ChapterID, "recovery": aborted})
-	if !aborted {
-		_ = writeSSE(s, "done", map[string]any{"ok": true})
+	_ = writeSSE(s, "step", map[string]any{"kind": "warn", "text": "达到工具轮次上限，已停止。"})
+	_ = writeSSE(s, "done", map[string]any{"ok": true, "mutated": mutated})
+}
+
+func intentLabel(intent string) string {
+	switch intent {
+	case "create_character":
+		return "维护角色库（禁止起草正文）"
+	case "draft":
+		return "起草正文"
+	case "analyze":
+		return "只读分析"
+	default:
+		return "通用执行"
 	}
 }
 
-func sourceFingerprint(ch *model.Chapter, chars []model.Character) string {
+func (a *API) bindChanged(ch *model.Chapter, parsed citationParts, fp string) bool {
+	var chapterPtr *model.Chapter
+	if ch != nil {
+		var nowCh model.Chapter
+		if a.DB.First(&nowCh, "id = ?", ch.ID).Error != nil {
+			return true
+		}
+		chapterPtr = &nowCh
+	}
+	var chars []model.Character
+	if len(parsed.Chars) > 0 {
+		a.DB.Where("id IN ?", parsed.Chars).Find(&chars)
+		if len(chars) < len(parsed.Chars) {
+			return true
+		}
+	}
+	var rels []model.Relation
+	if len(parsed.Rels) > 0 {
+		a.DB.Where("id IN ?", parsed.Rels).Find(&rels)
+		if len(rels) < len(parsed.Rels) {
+			return true
+		}
+	}
+	ids := make([]string, 0, len(parsed.Chars)+len(parsed.Rels)+len(parsed.Locs)+len(parsed.Events)+len(parsed.Chapters)+len(parsed.Passages)*2)
+	ids = append(ids, parsed.Chars...)
+	for _, id := range parsed.Rels {
+		ids = append(ids, "rel:"+id)
+	}
+	for _, id := range parsed.Locs {
+		ids = append(ids, "loc:"+id)
+	}
+	for _, id := range parsed.Events {
+		ids = append(ids, "event:"+id)
+	}
+	for _, id := range parsed.Chapters {
+		ids = append(ids, "chapter:"+id)
+	}
+	for _, p := range parsed.Passages {
+		ids = append(ids, "passage:"+p.ChapterID)
+	}
+	return sourceFingerprint(chapterPtr, chars, rels, ids) != fp
+}
+
+func sourceFingerprint(ch *model.Chapter, chars []model.Character, rels []model.Relation, citationIDs []string) string {
 	var b strings.Builder
 	if ch != nil {
 		b.WriteString(ch.ID)
 		b.WriteString(ch.UpdatedAt.UTC().Format(time.RFC3339Nano))
 		b.WriteString(ch.Title)
+		b.WriteString(ch.Status)
+		b.WriteString(itoa(len(ch.Body)))
+	}
+	cids := append([]string{}, citationIDs...)
+	sort.Strings(cids)
+	for _, id := range cids {
+		b.WriteString(id)
+		b.WriteByte('|')
 	}
 	ids := make([]string, 0, len(chars))
 	byID := map[string]model.Character{}
@@ -260,6 +445,20 @@ func sourceFingerprint(ch *model.Chapter, chars []model.Character) string {
 		b.WriteString(c.FrozenJSON)
 		b.WriteString(c.Name)
 		b.WriteString(c.Bio)
+		b.WriteString(c.Status)
+	}
+	rids := make([]string, 0, len(rels))
+	rBy := map[string]model.Relation{}
+	for _, r := range rels {
+		rids = append(rids, r.ID)
+		rBy[r.ID] = r
+	}
+	sort.Strings(rids)
+	for _, id := range rids {
+		r := rBy[id]
+		b.WriteString(r.ID)
+		b.WriteString(r.Kind)
+		b.WriteString(r.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	}
 	return b.String()
 }
@@ -272,6 +471,10 @@ func (a *API) AcceptDraft(ctx context.Context, c *app.RequestContext) {
 	}
 	if draft.ChapterID == "" {
 		httperr.BadRequest(c, "该预览未绑定章节")
+		return
+	}
+	if draft.Status == "check" {
+		httperr.BadRequest(c, "检查结果不能写入正文")
 		return
 	}
 	var ch model.Chapter
@@ -312,21 +515,110 @@ func writeSSE(s *sse.Stream, event string, v any) error {
 	return s.Publish(&sse.Event{Event: event, Data: raw})
 }
 
-func splitCitations(ids []string) (chars, rels []string) {
+type citationParts struct {
+	Chars    []string
+	Rels     []string
+	Locs     []string
+	Events   []string
+	Chapters []string
+	Passages []passageRef
+}
+
+type passageRef struct {
+	ChapterID string
+	From      int
+	To        int
+}
+
+func splitCitations(ids []string) citationParts {
+	var out citationParts
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			continue
 		}
-		if strings.HasPrefix(id, "rel:") {
-			rels = append(rels, strings.TrimPrefix(id, "rel:"))
-			continue
+		switch {
+		case strings.HasPrefix(id, "rel:"):
+			out.Rels = append(out.Rels, strings.TrimPrefix(id, "rel:"))
+		case strings.HasPrefix(id, "loc:"):
+			out.Locs = append(out.Locs, strings.TrimPrefix(id, "loc:"))
+		case strings.HasPrefix(id, "event:"):
+			out.Events = append(out.Events, strings.TrimPrefix(id, "event:"))
+		case strings.HasPrefix(id, "chapter:"):
+			out.Chapters = append(out.Chapters, strings.TrimPrefix(id, "chapter:"))
+		case strings.HasPrefix(id, "passage:"):
+			if p, ok := parsePassageID(strings.TrimPrefix(id, "passage:")); ok {
+				out.Passages = append(out.Passages, p)
+			}
+		case strings.HasPrefix(id, "char:"):
+			out.Chars = append(out.Chars, strings.TrimPrefix(id, "char:"))
+		default:
+			out.Chars = append(out.Chars, id)
 		}
-		if strings.HasPrefix(id, "char:") {
-			chars = append(chars, strings.TrimPrefix(id, "char:"))
-			continue
-		}
-		chars = append(chars, id)
 	}
-	return
+	return out
+}
+
+func parsePassageID(raw string) (passageRef, bool) {
+	// chapterId:from:to
+	i := strings.LastIndex(raw, ":")
+	if i < 0 {
+		return passageRef{}, false
+	}
+	to, err1 := strconv.Atoi(raw[i+1:])
+	rest := raw[:i]
+	j := strings.LastIndex(rest, ":")
+	if j < 0 {
+		return passageRef{}, false
+	}
+	from, err2 := strconv.Atoi(rest[j+1:])
+	chapterID := rest[:j]
+	if err1 != nil || err2 != nil || chapterID == "" || from < 0 || to <= from {
+		return passageRef{}, false
+	}
+	return passageRef{ChapterID: chapterID, From: from, To: to}, true
+}
+
+func clipSummary(summary, body string, n int) string {
+	if s := strings.TrimSpace(summary); s != "" {
+		runes := []rune(s)
+		if len(runes) > n {
+			return string(runes[:n]) + "…"
+		}
+		return s
+	}
+	runes := []rune(strings.TrimSpace(body))
+	if len(runes) > n {
+		return string(runes[:n]) + "…"
+	}
+	return string(runes)
+}
+
+func (a *API) loadPassages(workID string, refs []passageRef) []assemble.Passage {
+	var out []assemble.Passage
+	for _, ref := range refs {
+		var ch model.Chapter
+		if a.DB.First(&ch, "id = ? AND work_id = ?", ref.ChapterID, workID).Error != nil {
+			continue
+		}
+		runes := []rune(ch.Body)
+		if ref.From >= len(runes) {
+			continue
+		}
+		to := ref.To
+		if to > len(runes) {
+			to = len(runes)
+		}
+		if to <= ref.From {
+			continue
+		}
+		text := string(runes[ref.From:to])
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		out = append(out, assemble.Passage{
+			ChapterIdx: ch.Idx, Title: ch.Title, Text: text, From: ref.From, To: to,
+		})
+	}
+	return out
 }

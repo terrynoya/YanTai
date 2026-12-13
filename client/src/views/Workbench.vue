@@ -5,28 +5,24 @@ import { api, type Character, type Chapter, type ChapterVersion, type DiffSpan, 
 import AgentPane from '../components/agent/AgentPane.vue'
 import RelationCanvas from '../components/canvas/RelationCanvas.vue'
 import ChapterBody from '../components/editor/ChapterBody.vue'
+import CharacterDesk from '../components/cast/CharacterDesk.vue'
+import ChapterStructure from '../components/structure/ChapterStructure.vue'
 import Timeline from '../components/timeline/Timeline.vue'
 import { rememberWork } from '../lastWork'
 import { acquireLease, startLeaseHeartbeat, stopLeaseHeartbeat } from '../session'
+import { useCitationStore } from '../stores/citation'
 import { useWorkStore } from '../stores/work'
 
 const props = defineProps<{ workId?: string }>()
 const route = useRoute()
 const router = useRouter()
 const work = useWorkStore()
-const canvas = ref<{ addCharacter: (id: string) => void } | null>(null)
-const newName = ref('')
-const newRole = ref('')
-const newBio = ref('')
-const editId = ref('')
-const editName = ref('')
-const editRole = ref('')
-const editBio = ref('')
-const freezeName = ref(false)
-const freezeRole = ref(false)
-const freezeBio = ref(false)
-const freezeFacts = ref('')
-const editErr = ref('')
+const citations = useCitationStore()
+const canvas = ref<{
+  addCharacter: (id: string) => void
+  addLocation: (id: string) => void
+  addEvent: (id: string) => void
+} | null>(null)
 const err = ref('')
 const importText = ref('')
 const copyrightAck = ref(false)
@@ -37,9 +33,40 @@ const showDiff = ref(false)
 const spans = ref<DiffSpan[]>([])
 const versions = ref<ChapterVersion[]>([])
 const restoreId = ref('')
+const searchQ = ref('')
+const searchHits = ref<
+  { kind: string; id: string; label: string; snippet: string; chapterId?: string; offset?: number; idx?: number }[]
+>([])
+const searchTimer = ref<number | null>(null)
+const snapshots = ref<{ id: string; label: string; note: string; createdAt: string }[]>([])
+const snapLabel = ref('')
+const snapBusy = ref(false)
+const overview = ref<{
+  confirmedChapters: number
+  draftChapters: number
+  wordCount: number
+  charactersActive: number
+  charactersPinned: number
+  charactersPending: number
+  relations: number
+  proposals: number
+  locations: number
+  events: number
+  threadsOpen: number
+  threadsDue: number
+  threadsOverdue: number
+  suggestWritingIdx: number
+  debutOrder: { id: string; name: string; idx: number }[]
+  neverAppeared: { id: string; name: string }[]
+  hints: { kind: string; text: string }[]
+} | null>(null)
 
 const workId = () => props.workId || String(route.params.workId)
 const locked = computed(() => work.chapter?.status === 'confirmed')
+const castCount = computed(() => work.characters.filter((x) => x.status !== 'ignored').length)
+const pendingCast = computed(
+  () => work.characters.filter((x) => x.status === 'pending' || x.needsReview).length,
+)
 
 onMounted(async () => {
   try {
@@ -48,6 +75,8 @@ onMounted(async () => {
     startLeaseHeartbeat(workId())
     await work.load(workId())
     await loadVersions()
+    await loadSnapshots()
+    await loadOverview()
     const q = String(route.query.chapter || '')
     const nm = String(route.query.name || '')
     if (q && work.bundle?.chapters.some((c) => c.id === q)) {
@@ -61,24 +90,40 @@ onMounted(async () => {
 
 onUnmounted(stopLeaseHeartbeat)
 
-watch(() => work.chapterId, loadVersions)
-
-async function addCharacter() {
-  if (!work.bundle || !newName.value.trim()) return
-  const ch = await api.post<Character>(`/api/v1/works/${work.bundle.id}/characters`, {
-    name: newName.value.trim(),
-    role: newRole.value.trim(),
-    bio: newBio.value.trim(),
-  })
-  work.replaceChar(ch)
-  canvas.value?.addCharacter(ch.id)
-  newName.value = ''
-  newRole.value = ''
-  newBio.value = ''
-}
+watch(() => work.chapterId, () => {
+  void loadVersions()
+})
 
 function dropToCanvas(id: string) {
+  work.midView = 'canvas'
   canvas.value?.addCharacter(id)
+}
+
+function dropLocation(id: string) {
+  work.midView = 'canvas'
+  canvas.value?.addLocation(id)
+}
+
+function dropEvent(id: string) {
+  work.midView = 'canvas'
+  canvas.value?.addEvent(id)
+}
+
+function citeLocation(id: string) {
+  const loc = work.bundle?.locations?.find((x) => x.id === id)
+  if (!loc) return
+  citations.upsert({ id: `loc:${loc.id}`, kind: 'location', label: `地点·${loc.name}` })
+}
+
+function citeEvent(id: string) {
+  const ev = work.bundle?.events?.find((x) => x.id === id)
+  if (!ev) return
+  citations.upsert({ id: `event:${ev.id}`, kind: 'event', label: `事件·${ev.title}` })
+}
+
+function citePassage(payload: { from: number; to: number; text: string }) {
+  if (!work.chapter) return
+  citations.addPassage(work.chapter.id, work.chapter.idx, payload.from, payload.to, payload.text)
 }
 
 function labelsOf(ch?: Character | null) {
@@ -94,64 +139,26 @@ function labelsOf(ch?: Character | null) {
 
 function jumpChar(ch: Character, chapterId?: string) {
   const apps = work.appearancesOf(ch.id)
-  const target = chapterId || apps[0]?.chapterId
+  const ap = chapterId ? apps.find((a) => a.chapterId === chapterId) : apps[0]
+  const target = ap?.chapterId || chapterId || apps[0]?.chapterId
   if (!target) return
   showDiff.value = false
-  work.jumpTo(target, labelsOf(ch))
+  work.jumpTo(target, labelsOf(ch), ap?.offset)
 }
 
-function frozenItems(raw?: string) {
-  try {
-    return (JSON.parse(raw || '[]') as string[]) || []
-  } catch {
-    return [] as string[]
-  }
-}
-
-function openEdit(ch: Character) {
-  editId.value = ch.id
-  editName.value = ch.name
-  editRole.value = ch.role
-  editBio.value = ch.bio
-  const items = frozenItems(ch.frozenJson)
-  freezeName.value = items.includes('name')
-  freezeRole.value = items.includes('role')
-  freezeBio.value = items.includes('bio')
-  freezeFacts.value = items.filter((x) => x !== 'name' && x !== 'role' && x !== 'bio').join('\n')
-  editErr.value = ''
-}
-
-function encodeFrozen() {
-  const items: string[] = []
-  if (freezeName.value) items.push('name')
-  if (freezeRole.value) items.push('role')
-  if (freezeBio.value) items.push('bio')
-  for (const line of freezeFacts.value.split('\n')) {
-    const t = line.trim()
-    if (t) items.push(t)
-  }
-  return JSON.stringify(items)
-}
-
-async function saveEdit() {
-  if (!editId.value) return
-  editErr.value = ''
-  try {
-    const ch = await api.put<Character>(`/api/v1/characters/${editId.value}`, {
-      name: editName.value,
-      role: editRole.value,
-      bio: editBio.value,
-      frozenJson: encodeFrozen(),
-    })
-    work.replaceChar(ch)
-  } catch (e: any) {
-    editErr.value = e.message || String(e)
-  }
+function citeChapter(ch: Chapter) {
+  citations.upsert({
+    id: `chapter:${ch.id}`,
+    kind: 'chapter',
+    label: `第${ch.idx}章·${ch.title}`,
+    preview: (ch.summary || ch.body || '').replace(/\s+/g, ' ').slice(0, 120),
+  })
 }
 
 function selectChapter(id: string) {
   work.chapterId = id
   work.highlightLabels = []
+  work.highlightOffset = null
   showDiff.value = false
   impact.value = ''
   work.midView = 'write'
@@ -167,6 +174,14 @@ function showWrite() {
 
 function showTimeline() {
   work.midView = 'timeline'
+}
+
+function showStructure() {
+  work.midView = 'structure'
+}
+
+function showCast() {
+  work.midView = 'cast'
 }
 
 async function addPage() {
@@ -257,16 +272,33 @@ async function confirmChapter() {
   impact.value = bits.join(' ')
   await work.load(workId())
   await loadVersions()
+  await loadOverview()
   work.midView = 'timeline'
 }
 
 async function reopenChapter() {
   if (!work.chapter) return
-  const res = await api.post<{ chapter: Chapter; impact: { laterConfirmed: number; note: string } }>(
-    `/api/v1/chapters/${work.chapter.id}/reopen`,
-  )
+  const res = await api.post<{
+    chapter: Chapter
+    impact: {
+      laterConfirmed: number
+      laterTitles?: string[]
+      ledgerRows?: number
+      events?: number
+      openThreads?: number
+      hasOutline?: boolean
+      note: string
+    }
+  }>(`/api/v1/chapters/${work.chapter.id}/reopen`)
   work.replaceChapter(res.chapter)
-  impact.value = res.impact.note + (res.impact.laterConfirmed ? ` 后续已确认 ${res.impact.laterConfirmed} 章。` : '')
+  const bits = [res.impact.note]
+  if (res.impact.laterTitles?.length) bits.push(`后续确认章：${res.impact.laterTitles.join('、')}`)
+  else if (res.impact.laterConfirmed) bits.push(`后续已确认 ${res.impact.laterConfirmed} 章。`)
+  if (res.impact.ledgerRows) bits.push(`依赖本章账本 ${res.impact.ledgerRows} 条。`)
+  if (res.impact.events) bits.push(`事件 ${res.impact.events} 条。`)
+  if (res.impact.openThreads) bits.push(`本章种下未收回线索 ${res.impact.openThreads} 条。`)
+  if (res.impact.hasOutline) bits.push(`已有章纲，改文后请核对节拍。`)
+  impact.value = bits.join(' ')
 }
 
 async function toggleDiff() {
@@ -293,6 +325,81 @@ async function restoreVersion() {
   await loadVersions()
 }
 
+function scheduleSearch() {
+  if (searchTimer.value) window.clearTimeout(searchTimer.value)
+  searchTimer.value = window.setTimeout(() => {
+    void runSearch()
+  }, 280)
+}
+
+async function runSearch() {
+  if (!work.bundle) return
+  const q = searchQ.value.trim()
+  if (!q) {
+    searchHits.value = []
+    return
+  }
+  const res = await api.get<{ items: typeof searchHits.value }>(
+    `/api/v1/works/${work.bundle.id}/search?q=${encodeURIComponent(q)}`,
+  )
+  searchHits.value = res.items || []
+}
+
+function openSearchHit(hit: (typeof searchHits.value)[0]) {
+  if (hit.kind === 'character') {
+    const ch = work.characters.find((x) => x.id === hit.id)
+    if (ch) jumpChar(ch, hit.chapterId)
+    return
+  }
+  if (hit.kind === 'location') {
+    citeLocation(hit.id)
+    work.midView = 'timeline'
+    return
+  }
+  if (hit.kind === 'event') {
+    if (hit.chapterId) selectChapter(hit.chapterId)
+    citeEvent(hit.id)
+    return
+  }
+  if (hit.kind === 'chapter' || hit.kind === 'passage') {
+    const labels = hit.kind === 'passage' && searchQ.value.trim() ? [searchQ.value.trim()] : []
+    work.jumpTo(hit.chapterId || hit.id, labels, hit.offset)
+  }
+}
+
+async function loadSnapshots() {
+  if (!work.bundle) return
+  const res = await api.get<{ items: typeof snapshots.value }>(`/api/v1/works/${work.bundle.id}/snapshots`)
+  snapshots.value = res.items || []
+}
+
+async function createSnapshot() {
+  if (!work.bundle || snapBusy.value) return
+  snapBusy.value = true
+  try {
+    await api.post(`/api/v1/works/${work.bundle.id}/snapshots`, { label: snapLabel.value.trim() })
+    snapLabel.value = ''
+    await loadSnapshots()
+    impact.value = '已创建作品保存点（各章正文快照）。'
+  } finally {
+    snapBusy.value = false
+  }
+}
+
+async function restoreSnapshot(id: string) {
+  if (!work.bundle) return
+  const res = await api.post<{ restored: number; skipped: number; note: string }>(`/api/v1/snapshots/${id}/restore`)
+  await work.load(workId())
+  await loadVersions()
+  await loadOverview()
+  impact.value = `恢复保存点：改写 ${res.restored} 章，跳过 ${res.skipped} 章。${res.note || ''}`
+}
+
+async function loadOverview() {
+  if (!work.bundle) return
+  overview.value = await api.get(`/api/v1/works/${work.bundle.id}/overview`)
+}
+
 </script>
 
 <template>
@@ -307,6 +414,57 @@ async function restoreVersion() {
         <RouterLink :to="`/w/${work.bundle.id}/review`">
           校对台<template v-if="work.bundle.reviewPending">（{{ work.bundle.reviewPending }} 个待处理）</template>
         </RouterLink>
+      </div>
+      <div class="pane-h">全书感</div>
+      <div v-if="overview" class="side-section overview">
+        <p class="hint">
+          确认 {{ overview.confirmedChapters }} · 草稿 {{ overview.draftChapters }} · {{ overview.wordCount }} 字
+        </p>
+        <p class="hint">
+          角色 {{ overview.charactersActive }}（钉死 {{ overview.charactersPinned }} / 待校对 {{ overview.charactersPending }}）
+          · 关系 {{ overview.relations }} · 建议 {{ overview.proposals }}
+        </p>
+        <p class="hint">
+          地点 {{ overview.locations }} · 事件 {{ overview.events }}
+          · 线索开放 {{ overview.threadsOpen }}
+          <template v-if="overview.threadsDue"> · 本章到期 {{ overview.threadsDue }}</template>
+          <template v-if="overview.threadsOverdue"> · 逾期 {{ overview.threadsOverdue }}</template>
+        </p>
+        <div v-if="overview.debutOrder?.length" class="hint" style="margin-top: 6px">
+          出场顺序：
+          <span v-for="(d, i) in overview.debutOrder" :key="d.id">
+            <template v-if="i"> → </template>第{{ d.idx }}章 {{ d.name }}
+          </span>
+        </div>
+        <p v-for="(h, i) in overview.hints" :key="i" class="hint" :class="{ err: h.kind === 'warn' || h.kind === 'action' }" style="margin-top: 4px">
+          {{ h.text }}
+        </p>
+        <button class="ghost" type="button" style="margin-top: 6px" @click="loadOverview">刷新仪表</button>
+      </div>
+      <div class="pane-h">搜索</div>
+      <div class="side-section">
+        <input v-model="searchQ" placeholder="角色 / 地点 / 正文…" @input="scheduleSearch" />
+        <div v-for="hit in searchHits" :key="hit.kind + hit.id + (hit.offset || 0)" class="item" @click="openSearchHit(hit)">
+          <span>{{ hit.label }}</span>
+          <small>{{ hit.kind }}{{ hit.idx ? ' · 第' + hit.idx + '章' : '' }}</small>
+        </div>
+        <p v-if="searchQ.trim() && !searchHits.length" class="hint">无结果</p>
+      </div>
+      <div class="pane-h">作品保存点</div>
+      <div class="side-section">
+        <div class="form-row">
+          <input v-model="snapLabel" placeholder="例如 v0.3 灯塔夜" />
+          <button class="ghost" type="button" :disabled="snapBusy" @click="createSnapshot">存</button>
+        </div>
+        <div v-for="s in snapshots" :key="s.id" class="item">
+          <span>{{ s.label }}</span>
+          <small>
+            {{ (s.createdAt || '').slice(0, 16) }}
+            ·
+            <a href="#" @click.prevent="restoreSnapshot(s.id)">恢复草稿章</a>
+          </small>
+        </div>
+        <p v-if="!snapshots.length" class="hint">命名保存各章正文；确认稿须先重开再恢复。</p>
       </div>
       <div class="pane-h">画布页</div>
       <div class="side-section">
@@ -356,70 +514,59 @@ async function restoreVersion() {
           <small>
             {{ c.status === 'confirmed' ? '确认' : '草稿' }}
             <template v-if="c.needsSplit"> · 待切</template>
+            · <a href="#" @click.prevent.stop="citeChapter(c)">引用</a>
           </small>
         </div>
         <button class="ghost" type="button" style="margin-top: 8px" @click="addChapter">+ 新章</button>
       </div>
       <div v-if="work.bundle.locations?.length" class="pane-h">地点</div>
       <div v-if="work.bundle.locations?.length" class="side-section">
-        <div v-for="p in work.bundle.locations" :key="p.id" class="item" @click="showTimeline">
+        <div v-for="p in work.bundle.locations" :key="p.id" class="item">
           <span>{{ p.name }}</span>
+          <small>
+            <a href="#" @click.prevent.stop="dropLocation(p.id)">上画布</a>
+            ·
+            <a href="#" @click.prevent.stop="citeLocation(p.id)">引用</a>
+          </small>
+        </div>
+      </div>
+      <div v-if="work.bundle.events?.length" class="pane-h">事件</div>
+      <div v-if="work.bundle.events?.length" class="side-section">
+        <div
+          v-for="ev in work.bundle.events"
+          :key="ev.id"
+          class="item"
+          @click="selectChapter(ev.chapterId)"
+        >
+          <span>第{{ ev.idx }}章事件<template v-if="ev.place"> · {{ ev.place }}</template></span>
+          <small>
+            <a href="#" @click.prevent.stop="dropEvent(ev.id)">上画布</a>
+            ·
+            <a href="#" @click.prevent.stop="citeEvent(ev.id)">引用</a>
+          </small>
         </div>
       </div>
       <div class="pane-h">角色</div>
       <div class="side-section">
-        <div
-          v-for="ch in work.characters.filter((x) => x.status !== 'ignored')"
-          :key="ch.id"
-          class="char-block"
-        >
-          <div class="item" @click="dropToCanvas(ch.id)">
-            <span>
-              {{ ch.name }}
-              <em v-if="ch.status === 'pending' || ch.needsReview" class="badge">待校对</em>
-              <em v-if="frozenItems(ch.frozenJson).length" class="badge">钉死</em>
-            </span>
-            <small @click.stop="openEdit(ch)">设定</small>
-          </div>
-          <div class="appear-row">
-            <button
-              v-for="ap in work.appearancesOf(ch.id)"
-              :key="ap.chapterId"
-              class="ghost appear-chip"
-              type="button"
-              @click="jumpChar(ch, ap.chapterId)"
-            >
-              第{{ ap.idx }}章 ×{{ ap.count }}
-            </button>
-            <span v-if="!work.appearancesOf(ch.id).length" class="hint">无出场</span>
-          </div>
-        </div>
-        <div v-if="editId" class="edit-box">
-          <input v-model="editName" :disabled="freezeName" placeholder="姓名" />
-          <input v-model="editRole" :disabled="freezeRole" placeholder="身份" />
-          <textarea v-model="editBio" :disabled="freezeBio" placeholder="简介" />
-          <label class="hint"><input v-model="freezeName" type="checkbox" /> 钉死姓名</label>
-          <label class="hint"><input v-model="freezeRole" type="checkbox" /> 钉死身份</label>
-          <label class="hint"><input v-model="freezeBio" type="checkbox" /> 钉死简介</label>
-          <textarea v-model="freezeFacts" placeholder="其他冻结事实，一行一条，例如：左手缺指" />
-          <button type="button" @click="saveEdit">保存设定</button>
-          <p v-if="editErr" class="err">{{ editErr }}</p>
-        </div>
-        <div class="form-row"><input v-model="newName" placeholder="姓名" /></div>
-        <div class="form-row"><input v-model="newRole" placeholder="身份" /></div>
-        <div class="form-row"><input v-model="newBio" placeholder="简介 / 冻结前的人设" /></div>
-        <button type="button" style="margin-top: 8px" @click="addCharacter">添加角色</button>
-        <p class="hint" style="margin-top: 10px">导入角色先去校对台钉死。此处可冻结姓名/身份/简介，生成必须遵守。</p>
+        <button type="button" @click="showCast">
+          打开角色台（{{ castCount }} 人）
+          <template v-if="pendingCast"> · {{ pendingCast }} 待校对</template>
+        </button>
+        <p class="hint" style="margin-top: 8px">添加、钉死、出场跳转改在中栏「角色」页，不必再往下滚左栏。</p>
       </div>
     </aside>
 
     <main class="mid">
       <div class="mid-bar">
         <button class="tab" :class="{ active: work.midView === 'canvas' }" type="button" @click="showCanvas">关系</button>
+        <button class="tab" :class="{ active: work.midView === 'cast' }" type="button" @click="showCast">角色</button>
+        <button class="tab" :class="{ active: work.midView === 'structure' }" type="button" @click="showStructure">章纲</button>
         <button class="tab" :class="{ active: work.midView === 'write' }" type="button" @click="showWrite">正文</button>
         <button class="tab" :class="{ active: work.midView === 'timeline' }" type="button" @click="showTimeline">时间线</button>
         <span class="hint" v-if="work.midView === 'canvas'">空格/中键平移 · 左键拖出选框 · 滚轮缩放</span>
-        <span class="hint" v-else-if="work.midView === 'timeline'">人 / 章出场矩阵 · 点格子跳正文</span>
+        <span class="hint" v-else-if="work.midView === 'cast'">添加 / 钉死 / 出场跳转 · 不必滚左栏</span>
+        <span class="hint" v-else-if="work.midView === 'structure'">先写节拍与出场，再生成 · 与正文解耦</span>
+        <span class="hint" v-else-if="work.midView === 'timeline'">人 / 地 / 事三泳道 · 点格子跳正文</span>
         <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
         <span style="flex: 1" />
         <template v-if="work.midView === 'write'">
@@ -440,6 +587,12 @@ async function restoreVersion() {
           @jump="(id) => { const ch = work.characters.find((x) => x.id === id); if (ch) jumpChar(ch) }"
         />
       </div>
+      <CharacterDesk
+        v-show="work.midView === 'cast'"
+        @drop="dropToCanvas"
+        @jump="(ch, chapterId) => jumpChar(ch, chapterId)"
+      />
+      <ChapterStructure v-show="work.midView === 'structure'" />
       <Timeline
         v-show="work.midView === 'timeline'"
         @jump="(cid, chapterId) => { const ch = work.characters.find((x) => x.id === cid); if (ch) jumpChar(ch, chapterId) }"
@@ -456,10 +609,12 @@ async function restoreVersion() {
           :body="work.chapter.body"
           :locked="locked"
           :labels="work.highlightLabels"
+          :scroll-offset="work.highlightOffset"
           @update:body="work.chapter && (work.chapter.body = $event)"
+          @cite="citePassage"
         />
-        <p v-if="work.highlightLabels.length" class="hint" style="padding: 6px 18px">
-          已跳到「{{ work.highlightLabels[0] }}」首次出场。点章列表可退出高亮并编辑。
+        <p v-if="work.highlightLabels.length || work.highlightOffset != null" class="hint" style="padding: 6px 18px">
+          已跳到「{{ work.highlightLabels[0] || '出场位置' }}」{{ work.highlightOffset != null ? '索引位置' : '首次出场' }}。点章列表可退出高亮并编辑。
         </p>
       </section>
     </main>
