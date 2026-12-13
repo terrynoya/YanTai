@@ -11,75 +11,13 @@ import (
 
 	"github.com/hertz-contrib/sse"
 
+	"noveleditor/server/internal/agenttool"
 	"noveleditor/server/internal/assemble"
 	"noveleditor/server/internal/frozen"
 	"noveleditor/server/internal/id"
 	"noveleditor/server/internal/llm"
 	"noveleditor/server/internal/model"
 )
-
-func agentToolSpecs() []llm.Tool {
-	obj := func(props map[string]any, required []string) map[string]any {
-		m := map[string]any{"type": "object", "properties": props}
-		if len(required) > 0 {
-			m["required"] = required
-		}
-		return m
-	}
-	str := map[string]any{"type": "string"}
-	num := map[string]any{"type": "integer"}
-	arrStr := map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
-	return []llm.Tool{
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "list_characters",
-			Description: "列出本作品角色库（姓名/身份/状态），用于避免重名或查找 id。",
-			Parameters:  obj(map[string]any{}, nil),
-		}},
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "create_character",
-			Description: "在角色库新建角色。用户说「增加角色」时用此工具，可多次调用。",
-			Parameters: obj(map[string]any{
-				"name": str, "role": str, "bio": str,
-			}, []string{"name"}),
-		}},
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "update_character",
-			Description: "更新已有角色的姓名/身份/简介（尊重钉死字段）。",
-			Parameters: obj(map[string]any{
-				"characterId": str, "name": str, "role": str, "bio": str,
-			}, []string{"characterId"}),
-		}},
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "list_chapters",
-			Description: "列出章节号、标题与状态。",
-			Parameters:  obj(map[string]any{}, nil),
-		}},
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "create_chapter",
-			Description: "新建空章节。",
-			Parameters: obj(map[string]any{"title": str}, nil),
-		}},
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "upsert_outline",
-			Description: "写入或更新某章章纲（节拍、计划出场角色 id、地点、禁写）。删已出场角色若冲突会失败。",
-			Parameters: obj(map[string]any{
-				"chapterId": str, "idx": num, "beat": str, "castIds": arrStr, "placeNames": arrStr, "forbid": str,
-			}, nil),
-		}},
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "draft_chapter_body",
-			Description: "按当前引用与指示起草正文草稿（不自动写入章节；作者需确认采纳）。",
-			Parameters: obj(map[string]any{
-				"chapterId": str, "instruction": str, "maxChars": num,
-			}, nil),
-		}},
-		{Type: "function", Function: llm.ToolSpec{
-			Name:        "analyze",
-			Description: "只读分析：对照引用/章纲/线索找矛盾或给出建议，不写库。",
-			Parameters: obj(map[string]any{"focus": str}, nil),
-		}},
-	}
-}
 
 type toolOutcome struct {
 	OK       bool
@@ -103,34 +41,7 @@ type agentRunCtx struct {
 	Assemble  assemble.Input
 	Stream    *sse.Stream
 	Ctx       context.Context
-}
-
-func (rc *agentRunCtx) execTool(name string, argsJSON string) toolOutcome {
-	var args map[string]any
-	_ = json.Unmarshal([]byte(argsJSON), &args)
-	if args == nil {
-		args = map[string]any{}
-	}
-	switch name {
-	case "list_characters":
-		return rc.toolListCharacters()
-	case "create_character":
-		return rc.toolCreateCharacter(strArg(args, "name"), strArg(args, "role"), strArg(args, "bio"))
-	case "update_character":
-		return rc.toolUpdateCharacter(strArg(args, "characterId"), args)
-	case "list_chapters":
-		return rc.toolListChapters()
-	case "create_chapter":
-		return rc.toolCreateChapter(strArg(args, "title"))
-	case "upsert_outline":
-		return rc.toolUpsertOutline(args)
-	case "draft_chapter_body":
-		return rc.toolDraftBody(args)
-	case "analyze":
-		return rc.toolAnalyze(strArg(args, "focus"))
-	default:
-		return toolOutcome{OK: false, Summary: "未知工具 " + name, Content: "unknown tool"}
-	}
+	Tools     *agenttool.Registry
 }
 
 func strArg(m map[string]any, k string) string {
@@ -361,6 +272,87 @@ func (rc *agentRunCtx) toolUpsertOutline(args map[string]any) toolOutcome {
 	return toolOutcome{OK: true, Mutated: true, Summary: fmt.Sprintf("已更新第%d章章纲", row.Idx), Content: `{"ok":true}`}
 }
 
+func (rc *agentRunCtx) toolGetWorkSetup() toolOutcome {
+	var w model.Work
+	if rc.API.DB.First(&w, "id = ?", rc.Work.ID).Error != nil {
+		return toolOutcome{OK: false, Summary: "作品不存在", Content: "not found"}
+	}
+	rc.Work = w
+	view := workSetupView(w)
+	return toolOutcome{OK: true, Summary: "已读取定调", Content: agenttool.MustJSON(view), Data: view}
+}
+
+func (rc *agentRunCtx) toolUpsertWorkSetup(args map[string]any) toolOutcome {
+	var w model.Work
+	if rc.API.DB.First(&w, "id = ?", rc.Work.ID).Error != nil {
+		return toolOutcome{OK: false, Summary: "作品不存在", Content: "not found"}
+	}
+	patch := workSetupPatch{}
+	if _, ok := args["title"]; ok {
+		s := strArg(args, "title")
+		patch.Title = &s
+	}
+	if _, ok := args["genre"]; ok {
+		s := strArg(args, "genre")
+		patch.Genre = &s
+	}
+	if _, ok := args["audience"]; ok {
+		s := strArg(args, "audience")
+		patch.Audience = &s
+	}
+	if _, ok := args["language"]; ok {
+		s := strArg(args, "language")
+		patch.Language = &s
+	}
+	if _, ok := args["pov"]; ok {
+		s := strArg(args, "pov")
+		patch.POV = &s
+	}
+	if _, ok := args["styleGuide"]; ok {
+		s := strArg(args, "styleGuide")
+		patch.StyleGuide = &s
+	}
+	if _, ok := args["themeOneLiner"]; ok {
+		s := strArg(args, "themeOneLiner")
+		patch.ThemeOneLiner = &s
+	}
+	if _, ok := args["chapterCount"]; ok {
+		n := intArg(args, "chapterCount", 0)
+		patch.ChapterCount = &n
+	}
+	if _, ok := args["targetWords"]; ok {
+		n := intArg(args, "targetWords", 0)
+		patch.TargetWords = &n
+	}
+	if _, ok := args["wordsPerChapterOverride"]; ok {
+		n := intArg(args, "wordsPerChapterOverride", 0)
+		patch.WordsPerChapterOverride = &n
+	}
+	if v, ok := args["wordsPerChapterLocked"]; ok {
+		b, _ := v.(bool)
+		patch.WordsPerChapterLocked = &b
+	}
+	if err := applyWorkSetup(&w, patch); err != nil {
+		return toolOutcome{OK: false, Summary: err.Error(), Content: err.Error()}
+	}
+	if err := rc.API.DB.Save(&w).Error; err != nil {
+		return toolOutcome{OK: false, Summary: "保存定调失败", Content: err.Error()}
+	}
+	rc.Work = w
+	rc.Assemble.Work = w
+	rc.Assemble.MaxChars = DefaultDraftMaxChars(w)
+	view := workSetupView(w)
+	wpc := WordsPerChapter(w)
+	sum := "已更新定调"
+	if w.Genre != "" {
+		sum += " · " + w.Genre
+	}
+	if wpc > 0 {
+		sum += fmt.Sprintf(" · 约每章 %d 字", wpc)
+	}
+	return toolOutcome{OK: true, Mutated: true, Summary: sum, Content: agenttool.MustJSON(view), Data: view}
+}
+
 func (rc *agentRunCtx) toolDraftBody(args map[string]any) toolOutcome {
 	chapterID := strArg(args, "chapterId")
 	var ch model.Chapter
@@ -456,13 +448,16 @@ func agentSystemPrompt(intent string) string {
 规则：
 1. 用 tools 完成任务；不要只口头说「已添加」却不调用。
 2. 指示是增加/添加/新建角色 → 只用 create_character（可多次），禁止 draft_chapter_body。
-3. 指示才是写/扩写/续写/改写正文 → 才用 draft_chapter_body。
-4. 只读分析用 analyze。
-5. 不要编造未在引用或工具结果中出现的设定。
-6. 完成后用简短中文汇报。`
+3. 指示是定调/类型/章数/总字数/文风/人称 → 用 get_work_setup / upsert_work_setup，禁止 draft_chapter_body。
+4. 指示才是写/扩写/续写/改写正文 → 才用 draft_chapter_body。
+5. 只读分析用 analyze。
+6. 不要编造未在引用或工具结果中出现的设定。
+7. 完成后用简短中文汇报。`
 	switch intent {
 	case "create_character":
 		return base + "\n本轮任务判定：维护角色库。禁止调用 draft_chapter_body / analyze。"
+	case "setup":
+		return base + "\n本轮任务判定：作品定调。先 get_work_setup（若需），再 upsert_work_setup；禁止 draft_chapter_body。"
 	case "draft":
 		return base + "\n本轮任务判定：起草正文。完成后用 draft_chapter_body。"
 	case "analyze":
@@ -470,33 +465,6 @@ func agentSystemPrompt(intent string) string {
 	default:
 		return base
 	}
-}
-
-func filterToolsForIntent(all []llm.Tool, intent string) []llm.Tool {
-	allow := map[string]bool{}
-	switch intent {
-	case "create_character":
-		allow = map[string]bool{"list_characters": true, "create_character": true, "update_character": true}
-	case "draft":
-		allow = map[string]bool{
-			"list_characters": true, "list_chapters": true, "draft_chapter_body": true,
-			"upsert_outline": true, "analyze": true,
-		}
-	case "analyze":
-		allow = map[string]bool{"list_characters": true, "list_chapters": true, "analyze": true}
-	default:
-		return all
-	}
-	var out []llm.Tool
-	for _, t := range all {
-		if allow[t.Function.Name] {
-			out = append(out, t)
-		}
-	}
-	if len(out) == 0 {
-		return all
-	}
-	return out
 }
 
 func detectInstructionIntent(instr string) string {
@@ -507,6 +475,9 @@ func detectInstructionIntent(instr string) string {
 	if llmLooksCreateChars(s) {
 		return "create_character"
 	}
+	if llmLooksSetup(s) {
+		return "setup"
+	}
 	if strings.Contains(s, "检查") || strings.Contains(s, "矛盾") || strings.Contains(s, "分析") {
 		return "analyze"
 	}
@@ -514,6 +485,26 @@ func detectInstructionIntent(instr string) string {
 		return "draft"
 	}
 	return "general"
+}
+
+func llmLooksSetup(s string) bool {
+	keys := []string{
+		"定调", "作品设定", "目标字数", "每章字数", "叙事风格", "文风",
+		"计划章数", "总字数", "wordsPerChapter", "styleGuide",
+	}
+	for _, k := range keys {
+		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	if strings.Contains(s, "人称") && (strings.Contains(s, "改") || strings.Contains(s, "设") || strings.Contains(s, "用")) {
+		return true
+	}
+	if (strings.Contains(s, "类型") || strings.Contains(s, "题材")) &&
+		(strings.Contains(s, "改") || strings.Contains(s, "设成") || strings.Contains(s, "改成") || strings.Contains(s, "定为")) {
+		return true
+	}
+	return false
 }
 
 func llmLooksCreateChars(s string) bool {

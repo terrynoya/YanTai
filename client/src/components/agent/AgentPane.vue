@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api, readSSE, type AgentThread, type Chapter } from '../../api'
 import { useAgentStore } from '../../stores/agent'
 import { useCitationStore } from '../../stores/citation'
@@ -10,9 +10,23 @@ const citations = useCitationStore()
 const agent = useAgentStore()
 const instruction = ref('')
 const abort = ref<AbortController | null>(null)
+const chatEl = ref<HTMLElement | null>(null)
 
 const canRun = computed(() => !!work.bundle && !agent.running)
 const locked = computed(() => work.chapter?.status === 'confirmed')
+
+async function scrollChat() {
+  await nextTick()
+  const el = chatEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+watch(
+  () => [agent.steps.length, agent.preview.length],
+  () => {
+    void scrollChat()
+  },
+)
 
 async function run() {
   if (!work.bundle) return
@@ -85,44 +99,64 @@ async function accept(mode: 'append' | 'replace') {
   if (work.bundle) await work.load(work.bundle.id)
   agent.draftId = ''
 }
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault()
+    if (canRun.value) void run()
+  }
+}
 </script>
 
 <template>
-  <aside class="pane agent">
-    <div class="pane-h">AGENT</div>
-    <div class="chips">
-      <span v-if="!citations.items.length" class="hint">
-        引用：画布框选、正文划词、章节/地点/事件。材料边界靠芯片，不另开预告单。
-      </span>
-      <span v-for="c in citations.items" :key="c.id" class="chip" :title="c.preview || c.label">
-        {{ c.label }}
-        <button type="button" @click="citations.remove(c.id)">×</button>
-      </span>
+  <aside class="agent agent-dock">
+    <div class="agent-head">
+      <span class="pane-h" style="padding: 0">AGENT</span>
+      <span class="hint" v-if="agent.running">执行中…</span>
+      <span style="flex: 1" />
+      <template v-if="agent.draftId">
+        <button class="ghost" type="button" :disabled="locked" @click="accept('append')">写入本章</button>
+        <button class="ghost" type="button" :disabled="locked" @click="accept('replace')">覆盖本章</button>
+      </template>
+      <button v-if="agent.running" class="ghost" type="button" @click="stop">停止</button>
     </div>
-    <div class="composer">
-      <textarea
-        v-model="instruction"
-        placeholder="指示 Agent，例如：在角色库增加程野（法医）、林晚（记者）；或扩写码头一夜。"
-        @keydown.ctrl.enter="run"
-      />
-      <div class="form-row">
-        <button :disabled="!canRun" type="button" @click="run">执行</button>
-        <button v-if="agent.running" class="ghost" type="button" @click="stop">停止</button>
-        <button class="ghost" type="button" :disabled="!agent.draftId || locked" @click="accept('append')">
-          写入本章
-        </button>
-        <button class="ghost" type="button" :disabled="!agent.draftId || locked" @click="accept('replace')">
-          覆盖本章
-        </button>
-      </div>
-      <p v-if="agent.draftId && !locked" class="hint">有正文草稿待采纳。</p>
-      <p v-if="locked" class="hint">本章已确认。可继续执行其他操作；写入正文须先「重开修改」。</p>
-    </div>
-    <p v-if="agent.error" class="err">{{ agent.error }}</p>
-    <div class="think">
+
+    <div ref="chatEl" class="agent-chat">
+      <p v-if="agent.error" class="err" style="padding: 0">{{ agent.error }}</p>
       <div v-for="(s, i) in agent.steps" :key="i" class="step">{{ s.text }}</div>
       <div v-if="agent.preview" class="preview">{{ agent.preview }}</div>
-      <p v-else-if="!agent.steps.length" class="hint">步骤与工具结果会出现在这里。</p>
+      <p v-else-if="!agent.steps.length" class="hint">
+        步骤与回复会出现在这里。在下方输入指示后点右下角执行（Ctrl+Enter）。
+      </p>
+      <p v-if="agent.draftId && !locked" class="hint">有正文草稿待采纳，可用上方「写入/覆盖本章」。</p>
+      <p v-if="locked" class="hint">本章已确认。可继续执行其他操作；写入正文须先「重开修改」。</p>
+    </div>
+
+    <div class="agent-composer">
+      <div class="chips">
+        <span v-if="!citations.items.length" class="hint">引用：画布框选、正文划词、章节/地点/事件</span>
+        <span v-for="c in citations.items" :key="c.id" class="chip" :title="c.preview || c.label">
+          {{ c.label }}
+          <button type="button" @click="citations.remove(c.id)">×</button>
+        </span>
+      </div>
+      <div class="composer-box">
+        <textarea
+          v-model="instruction"
+          rows="3"
+          placeholder="指示 Agent，例如：定调改成都市悬疑、30章15万字；在角色库增加程野；或扩写码头一夜。"
+          @keydown="onKeydown"
+        />
+        <button
+          class="composer-send"
+          type="button"
+          :disabled="!canRun"
+          title="执行（Ctrl+Enter）"
+          @click="run"
+        >
+          {{ agent.running ? '…' : '执行' }}
+        </button>
+      </div>
     </div>
   </aside>
 </template>

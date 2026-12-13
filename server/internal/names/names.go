@@ -61,11 +61,11 @@ var stop = map[string]bool{
 	"回来": true, "出去": true, "进来": true, "上去": true, "下来": true, "起来": true, "过来": true,
 	"过去": true, "一起": true, "一直": true, "一般": true, "一样": true, "一种": true, "无法": true,
 	"终于": true, "到底": true, "究竟": true, "简直": true, "根本": true, "完全": true, "非常": true,
-	"特别": true, "尤其": true, "其实": true, "显然": true, "当然": true, "自然": true, "忽然": true,
+	"特别": true, "尤其": true, "显然": true, "当然": true, "自然": true,
 	"立刻": true, "立即": true, "尽快": true, "顺便": true, "故意": true, "只好": true, "只得": true,
-	"干脆": true, "索性": true, "赶紧": true, "连忙": true, "急忙": true, "忙着": true, "正要": true,
-	"正想": true, "正在": true, "仍旧": true, "仍然": true, "依旧": true, "依然": true, "还是": true,
-	"总是": true, "老是": true, "经常": true, "常常": true, "偶尔": true, "忽然": true, "猛然": true,
+	"干脆": true, "索性": true, "急忙": true, "忙着": true, "正要": true,
+	"正想": true, "正在": true, "仍旧": true, "仍然": true, "依旧": true, "依然": true,
+	"总是": true, "老是": true, "经常": true, "常常": true, "偶尔": true, "猛然": true,
 	"老实说": true, "说实话": true, "换句话说": true,
 }
 

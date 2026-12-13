@@ -16,12 +16,19 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:body': [string]
   cite: [payload: { from: number; to: number; text: string }]
+  viewport: [payload: { topOffset: number; midOffset: number; bottomOffset: number }]
 }>()
 const host = ref<HTMLDivElement | null>(null)
 let view: EditorView | null = null
 const readOnly = new Compartment()
 const hits = new Compartment()
 let applying = false
+let scrollRaf = 0
+let scrollQuietUntil = 0
+
+function noteExternalJump() {
+  scrollQuietUntil = Date.now() + 450
+}
 
 const citeBtn = ref<{ show: boolean; top: number; left: number; from: number; to: number; text: string }>({
   show: false,
@@ -158,6 +165,37 @@ function runeOffsetToPos(text: string, runeOff: number) {
   return Math.min(i, text.length)
 }
 
+function posToRuneOffset(text: string, pos: number) {
+  if (pos <= 0) return 0
+  const slice = text.slice(0, Math.min(pos, text.length))
+  return [...slice].length
+}
+
+function emitViewport() {
+  if (!view || Date.now() < scrollQuietUntil) return
+  const scroller = view.scrollDOM
+  const rect = scroller.getBoundingClientRect()
+  const doc = view.state.doc.toString()
+  const sample = (y: number) => {
+    const pos = view!.posAtCoords({ x: rect.left + Math.min(40, rect.width / 2), y })
+    if (pos == null) return 0
+    return posToRuneOffset(doc, pos)
+  }
+  emit('viewport', {
+    topOffset: sample(rect.top + 8),
+    midOffset: sample(rect.top + rect.height * 0.35),
+    bottomOffset: sample(rect.bottom - 8),
+  })
+}
+
+function onScroll() {
+  if (scrollRaf) return
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0
+    emitViewport()
+  })
+}
+
 function firstHit(doc: string, labels: string[]) {
   let pos = 0
   for (const s of splitHits(doc, labels)) {
@@ -177,6 +215,7 @@ function scrollHit() {
     pos = firstHit(doc, props.labels)
   }
   if (pos < 0) return
+  noteExternalJump()
   view.dispatch({
     selection: { anchor: pos, head: Math.min(pos + 1, doc.length) },
     effects: EditorView.scrollIntoView(pos, { y: 'center' }),
@@ -186,13 +225,19 @@ function scrollHit() {
 onMounted(() => {
   if (!host.value) return
   view = new EditorView({ state: makeState(props.body || ''), parent: host.value })
+  view.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
   scrollHit()
+  emitViewport()
 })
 
 onBeforeUnmount(() => {
+  view?.scrollDOM.removeEventListener('scroll', onScroll)
+  if (scrollRaf) cancelAnimationFrame(scrollRaf)
   view?.destroy()
   view = null
 })
+
+defineExpose({ noteExternalJump })
 
 watch(
   () => props.body,

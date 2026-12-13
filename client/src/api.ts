@@ -44,7 +44,22 @@ export const api = {
     fetch(path, { method: 'PUT', headers: headers(), body: body ? JSON.stringify(body) : undefined }).then(parse<T>),
 }
 
-export type Work = { id: string; title: string; genre: string; createdAt: string; updatedAt: string }
+export type Work = {
+  id: string
+  title: string
+  genre: string
+  audience?: string
+  language?: string
+  pov?: string
+  chapterCount?: number
+  targetWords?: number
+  wordsPerChapterOverride?: number
+  wordsPerChapterLocked?: boolean
+  styleGuide?: string
+  themeOneLiner?: string
+  createdAt: string
+  updatedAt: string
+}
 export type Page = { id: string; workId: string; title: string; kind: string; sort: number; canvasJson: string }
 export type Chapter = {
   id: string
@@ -87,6 +102,7 @@ export type ImportJob = {
   error?: string
 }
 export type WorkBundle = Work & {
+  wordsPerChapter?: number
   pages: Page[]
   chapters: Chapter[]
   characters: Character[]

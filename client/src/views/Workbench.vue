@@ -4,8 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, type Character, type Chapter, type ChapterVersion, type DiffSpan, type ImportJob, type Page } from '../api'
 import AgentPane from '../components/agent/AgentPane.vue'
 import RelationCanvas from '../components/canvas/RelationCanvas.vue'
+import BodyRail, { type RailNode } from '../components/editor/BodyRail.vue'
 import ChapterBody from '../components/editor/ChapterBody.vue'
 import CharacterDesk from '../components/cast/CharacterDesk.vue'
+import WorkSetup from '../components/setup/WorkSetup.vue'
 import ChapterStructure from '../components/structure/ChapterStructure.vue'
 import Timeline from '../components/timeline/Timeline.vue'
 import { rememberWork } from '../lastWork'
@@ -67,6 +69,10 @@ const castCount = computed(() => work.characters.filter((x) => x.status !== 'ign
 const pendingCast = computed(
   () => work.characters.filter((x) => x.status === 'pending' || x.needsReview).length,
 )
+const railNodes = ref<RailNode[]>([])
+const railActiveId = ref('')
+const railCollapsed = ref(false)
+const bodyRef = ref<{ noteExternalJump?: () => void } | null>(null)
 
 onMounted(async () => {
   try {
@@ -77,6 +83,7 @@ onMounted(async () => {
     await loadVersions()
     await loadSnapshots()
     await loadOverview()
+    await loadRail()
     const q = String(route.query.chapter || '')
     const nm = String(route.query.name || '')
     if (q && work.bundle?.chapters.some((c) => c.id === q)) {
@@ -92,7 +99,63 @@ onUnmounted(stopLeaseHeartbeat)
 
 watch(() => work.chapterId, () => {
   void loadVersions()
+  void loadRail()
 })
+
+watch(
+  () => [work.midView, work.bundle?.appearances?.length, work.bundle?.events?.length],
+  () => {
+    if (work.midView === 'write') void loadRail()
+  },
+)
+
+function onBodyEdit(body: string) {
+  if (work.chapter) work.chapter.body = body
+}
+
+async function loadRail() {
+  if (!work.chapter) {
+    railNodes.value = []
+    railActiveId.value = ''
+    return
+  }
+  try {
+    const res = await api.get<{ nodes: RailNode[] }>(`/api/v1/chapters/${work.chapter.id}/rail`)
+    railNodes.value = res.nodes || []
+    if (!railNodes.value.some((n) => n.id === railActiveId.value)) {
+      railActiveId.value = railNodes.value[0]?.id || ''
+    }
+  } catch {
+    railNodes.value = []
+  }
+}
+
+function nearestRailId(midOffset: number) {
+  if (!railNodes.value.length) return ''
+  let best = railNodes.value[0]
+  let bestDist = Math.abs(best.offset - midOffset)
+  for (const n of railNodes.value) {
+    const d = Math.abs(n.offset - midOffset)
+    if (d < bestDist) {
+      best = n
+      bestDist = d
+    }
+  }
+  return best.id
+}
+
+function onBodyViewport(payload: { midOffset: number }) {
+  const id = nearestRailId(payload.midOffset)
+  if (id) railActiveId.value = id
+}
+
+function jumpRail(node: RailNode) {
+  bodyRef.value?.noteExternalJump?.()
+  showDiff.value = false
+  work.highlightOffset = node.offset
+  work.highlightLabels = node.actors?.length ? node.actors : node.title ? [node.title] : []
+  railActiveId.value = node.id
+}
 
 function dropToCanvas(id: string) {
   work.midView = 'canvas'
@@ -183,6 +246,22 @@ function showStructure() {
 function showCast() {
   work.midView = 'cast'
 }
+
+function showSetup() {
+  work.midView = 'setup'
+}
+
+const setupSummary = computed(() => {
+  const b = work.bundle
+  if (!b) return ''
+  const parts: string[] = []
+  if (b.genre) parts.push(b.genre)
+  if (b.chapterCount) parts.push(`${b.chapterCount} 章`)
+  if (b.targetWords) parts.push(`目标 ${(b.targetWords / 10000).toFixed(b.targetWords % 10000 ? 1 : 0)} 万字`)
+  else if (b.wordCount) parts.push(`${b.wordCount} 字`)
+  if (b.wordsPerChapter) parts.push(`约 ${b.wordsPerChapter} 字/章`)
+  return parts.join(' · ') || '未定调'
+})
 
 async function addPage() {
   if (!work.bundle) return
@@ -323,6 +402,7 @@ async function restoreVersion() {
   work.replaceChapter(ch)
   impact.value = '已回滚到所选版本。确认稿须先重开修改。'
   await loadVersions()
+  await loadRail()
 }
 
 function scheduleSearch() {
@@ -410,7 +490,8 @@ async function loadOverview() {
       <div class="side-section">
         <RouterLink to="/">← 书库</RouterLink>
         <h3 style="margin: 8px 0 4px">{{ work.bundle.title }}</h3>
-        <p class="hint">{{ work.bundle.genre }} · {{ work.bundle.wordCount }} 字</p>
+        <p class="hint">{{ setupSummary }}</p>
+        <button class="ghost" type="button" style="margin: 4px 0 6px" @click="showSetup">定调</button>
         <RouterLink :to="`/w/${work.bundle.id}/review`">
           校对台<template v-if="work.bundle.reviewPending">（{{ work.bundle.reviewPending }} 个待处理）</template>
         </RouterLink>
@@ -559,11 +640,13 @@ async function loadOverview() {
     <main class="mid">
       <div class="mid-bar">
         <button class="tab" :class="{ active: work.midView === 'canvas' }" type="button" @click="showCanvas">关系</button>
+        <button class="tab" :class="{ active: work.midView === 'setup' }" type="button" @click="showSetup">定调</button>
         <button class="tab" :class="{ active: work.midView === 'cast' }" type="button" @click="showCast">角色</button>
         <button class="tab" :class="{ active: work.midView === 'structure' }" type="button" @click="showStructure">章纲</button>
         <button class="tab" :class="{ active: work.midView === 'write' }" type="button" @click="showWrite">正文</button>
         <button class="tab" :class="{ active: work.midView === 'timeline' }" type="button" @click="showTimeline">时间线</button>
         <span class="hint" v-if="work.midView === 'canvas'">空格/中键平移 · 左键拖出选框 · 滚轮缩放</span>
+        <span class="hint" v-else-if="work.midView === 'setup'">类型 / 章数 / 总字数 → 每章建议字数 · Agent 默认挂钩</span>
         <span class="hint" v-else-if="work.midView === 'cast'">添加 / 钉死 / 出场跳转 · 不必滚左栏</span>
         <span class="hint" v-else-if="work.midView === 'structure'">先写节拍与出场，再生成 · 与正文解耦</span>
         <span class="hint" v-else-if="work.midView === 'timeline'">人 / 地 / 事三泳道 · 点格子跳正文</span>
@@ -587,6 +670,7 @@ async function loadOverview() {
           @jump="(id) => { const ch = work.characters.find((x) => x.id === id); if (ch) jumpChar(ch) }"
         />
       </div>
+      <WorkSetup v-show="work.midView === 'setup'" />
       <CharacterDesk
         v-show="work.midView === 'cast'"
         @drop="dropToCanvas"
@@ -603,19 +687,30 @@ async function loadOverview() {
           <div v-for="(s, i) in spans" :key="i" :class="'diff-' + s.kind">{{ s.text || ' ' }}</div>
           <p v-if="!spans.length" class="hint">还没有可对比的确认版本。</p>
         </div>
-        <ChapterBody
-          v-else-if="work.chapter"
-          :key="work.chapter.id"
-          :body="work.chapter.body"
-          :locked="locked"
-          :labels="work.highlightLabels"
-          :scroll-offset="work.highlightOffset"
-          @update:body="work.chapter && (work.chapter.body = $event)"
-          @cite="citePassage"
-        />
-        <p v-if="work.highlightLabels.length || work.highlightOffset != null" class="hint" style="padding: 6px 18px">
-          已跳到「{{ work.highlightLabels[0] || '出场位置' }}」{{ work.highlightOffset != null ? '索引位置' : '首次出场' }}。点章列表可退出高亮并编辑。
-        </p>
+        <div v-else-if="work.chapter" class="write-with-rail">
+          <div class="write-main">
+            <ChapterBody
+              :key="work.chapter.id"
+              ref="bodyRef"
+              :body="work.chapter.body"
+              :locked="locked"
+              :labels="work.highlightLabels"
+              :scroll-offset="work.highlightOffset"
+              @update:body="onBodyEdit"
+              @cite="citePassage"
+              @viewport="onBodyViewport"
+            />
+            <p v-if="work.highlightLabels.length || work.highlightOffset != null" class="hint" style="padding: 6px 18px">
+              已跳到「{{ work.highlightLabels[0] || '出场位置' }}」{{ work.highlightOffset != null ? '索引位置' : '首次出场' }}。点章列表可退出高亮并编辑。
+            </p>
+          </div>
+          <BodyRail
+            v-model:collapsed="railCollapsed"
+            :nodes="railNodes"
+            :active-id="railActiveId"
+            @jump="jumpRail"
+          />
+        </div>
       </section>
     </main>
 

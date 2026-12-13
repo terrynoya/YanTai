@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { ApiError, api } from '../../api'
+import { ApiError, api, type Character } from '../../api'
 import { useCitationStore } from '../../stores/citation'
 import { useWorkStore } from '../../stores/work'
 
@@ -34,7 +34,15 @@ const conflict = ref<{
   outline: Outline
   removed: CastHit[]
   hint: string
+  snapshotCastJson: string
+  pendingCastJson: string
 } | null>(null)
+
+const addForId = ref('')
+const addQ = ref('')
+const newName = ref('')
+const newRole = ref('')
+const creating = ref(false)
 
 async function load() {
   if (!work.bundle) return
@@ -63,15 +71,28 @@ function castIdsOf(o: Outline) {
   }
 }
 
-function toggleCast(o: Outline, charId: string) {
-  const set = new Set(castIdsOf(o))
-  if (set.has(charId)) set.delete(charId)
-  else set.add(charId)
-  o.castJson = JSON.stringify([...set])
+function plannedChars(o: Outline) {
+  const ids = castIdsOf(o)
+  return ids
+    .map((id) => work.characters.find((c) => c.id === id))
+    .filter((c): c is Character => !!c && c.status !== 'ignored')
 }
 
 function bodyHit(o: Outline, charId: string) {
   return (o.bodyCast || []).find((h) => h.characterId === charId)
+}
+
+function candidates(o: Outline) {
+  const have = new Set(castIdsOf(o))
+  const q = addQ.value.trim()
+  return work.characters
+    .filter((c) => c.status !== 'ignored' && !have.has(c.id))
+    .filter((c) => !q || c.name.includes(q) || (c.role || '').includes(q))
+}
+
+function placeNamesOf(o: Outline) {
+  if ((o.placeNames || []).length) return o.placeNames
+  return []
 }
 
 async function save(o: Outline, forceOutlineOnly = false) {
@@ -79,12 +100,6 @@ async function save(o: Outline, forceOutlineOnly = false) {
   saving.value = o.id
   err.value = ''
   try {
-    const places = (o.placeNames || []).length
-      ? o.placeNames
-      : String((o as any)._placesText || '')
-          .split(/[,，、\s]+/)
-          .map((s) => s.trim())
-          .filter(Boolean)
     const updated = await api.post<Outline>(`/api/v1/works/${work.bundle.id}/outlines`, {
       id: o.id,
       chapterId: o.chapterId,
@@ -92,7 +107,7 @@ async function save(o: Outline, forceOutlineOnly = false) {
       title: o.title,
       beat: o.beat,
       castIds: castIdsOf(o),
-      placeNames: places,
+      placeNames: placeNamesOf(o),
       forbid: o.forbid,
       forceOutlineOnly,
     })
@@ -105,6 +120,8 @@ async function save(o: Outline, forceOutlineOnly = false) {
         outline: o,
         removed: (e.body?.removedInBody as CastHit[]) || [],
         hint: e.body?.hint || e.message,
+        snapshotCastJson: conflict.value?.snapshotCastJson || o.castJson,
+        pendingCastJson: o.castJson,
       }
       return
     }
@@ -114,22 +131,82 @@ async function save(o: Outline, forceOutlineOnly = false) {
   }
 }
 
+function removeCast(o: Outline, charId: string) {
+  const hit = bodyHit(o, charId)
+  const before = o.castJson
+  const next = castIdsOf(o).filter((id) => id !== charId)
+  const pending = JSON.stringify(next)
+  if (hit) {
+    conflict.value = {
+      outline: o,
+      removed: [hit],
+      hint: '从章纲去掉不会自动改正文。可选：仍只改章纲、打开正文删改，或用 Agent 按新纲改写。',
+      snapshotCastJson: before,
+      pendingCastJson: pending,
+    }
+    return
+  }
+  o.castJson = pending
+}
+
+function addCast(o: Outline, charId: string) {
+  const set = new Set(castIdsOf(o))
+  if (set.has(charId)) return
+  set.add(charId)
+  o.castJson = JSON.stringify([...set])
+  addQ.value = ''
+}
+
+function addFromBody(o: Outline, hit: CastHit) {
+  addCast(o, hit.characterId)
+}
+
+async function createAndAdd(o: Outline) {
+  if (!work.bundle || !newName.value.trim()) return
+  creating.value = true
+  try {
+    const ch = await api.post<Character>(`/api/v1/works/${work.bundle.id}/characters`, {
+      name: newName.value.trim(),
+      role: newRole.value.trim(),
+      bio: '',
+    })
+    work.replaceChar(ch)
+    newName.value = ''
+    newRole.value = ''
+    addCast(o, ch.id)
+    addForId.value = ''
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    creating.value = false
+  }
+}
+
 function forceSaveOutline() {
   if (!conflict.value) return
-  void save(conflict.value.outline, true)
+  const o = conflict.value.outline
+  o.castJson = conflict.value.pendingCastJson
+  void save(o, true)
+}
+
+function cancelConflict() {
+  if (!conflict.value) return
+  conflict.value.outline.castJson = conflict.value.snapshotCastJson
+  conflict.value = null
 }
 
 function openBodyFromConflict() {
   if (!conflict.value) return
   const o = conflict.value.outline
   const first = conflict.value.removed[0]
+  o.castJson = conflict.value.snapshotCastJson
   conflict.value = null
   if (!o.chapterId) return
-  work.chapterId = o.chapterId
   if (first) {
     const ch = work.characters.find((x) => x.id === first.characterId)
     work.jumpTo(o.chapterId, ch ? [ch.name] : [first.name], first.offset)
   } else {
+    work.chapterId = o.chapterId
     work.midView = 'write'
   }
 }
@@ -137,8 +214,13 @@ function openBodyFromConflict() {
 function askAgentRewrite() {
   if (!conflict.value) return
   const o = conflict.value.outline
-  const names = conflict.value.removed.map((h) => h.name).join('、')
-  citeCast(o)
+  const removed = [...conflict.value.removed]
+  const names = removed.map((h) => h.name).join('、')
+  o.castJson = conflict.value.snapshotCastJson
+  for (const id of castIdsOf(o)) {
+    const ch = work.characters.find((x) => x.id === id)
+    if (ch) citations.upsert({ id: `char:${ch.id}`, kind: 'character', label: ch.name })
+  }
   citations.upsert({
     id: `chapter:${o.chapterId}`,
     kind: 'chapter',
@@ -172,6 +254,13 @@ function openCastDesk() {
   work.midView = 'cast'
 }
 
+function toggleAdd(o: Outline) {
+  addForId.value = addForId.value === o.id ? '' : o.id
+  addQ.value = ''
+  newName.value = ''
+  newRole.value = ''
+}
+
 onMounted(load)
 watch(() => work.bundle?.id, load)
 watch(() => work.bundle?.chapters?.length, load)
@@ -182,7 +271,7 @@ watch(() => work.bundle?.appearances?.length, load)
   <div class="structure">
     <p v-if="err" class="err">{{ err }}</p>
     <p class="hint" style="padding: 8px 12px">
-      先写一句话节拍与计划出场，再生成正文。章纲是作者意图，不自动改正文；有正文时会显示「已出场」事实。
+      先写一句话节拍与计划出场，再生成正文。出场用标签管理：点 × 移除，点 + 加入；改完后点「保存章纲」。
       <a href="#" @click.prevent="openCastDesk">打开角色台</a>
     </p>
 
@@ -197,8 +286,8 @@ watch(() => work.bundle?.appearances?.length, load)
         <div class="form-row" style="flex-wrap: wrap; gap: 8px">
           <button type="button" @click="forceSaveOutline">仍只改章纲</button>
           <button class="ghost" type="button" @click="openBodyFromConflict">打开正文删改</button>
-          <button class="ghost" type="button" @click="askAgentRewrite">用 Agent 按新纲预览改写</button>
-          <button class="ghost" type="button" @click="conflict = null">取消</button>
+          <button class="ghost" type="button" @click="askAgentRewrite">用 Agent 按新纲改写</button>
+          <button class="ghost" type="button" @click="cancelConflict">取消</button>
         </div>
       </div>
     </div>
@@ -214,37 +303,69 @@ watch(() => work.bundle?.appearances?.length, load)
       </div>
       <textarea v-model="o.beat" rows="2" placeholder="一句话节拍，例如：码头摊牌，文件袋仍未拆开" />
 
-      <div class="hint" style="margin-top: 6px">计划出场（勾选增删）</div>
-      <div class="cast-chips">
-        <label
-          v-for="ch in work.characters.filter((x) => x.status !== 'ignored')"
+      <div class="hint" style="margin-top: 8px">计划出场</div>
+      <div class="cast-tag-row">
+        <span
+          v-for="ch in plannedChars(o)"
           :key="ch.id"
-          class="hint"
-          :title="bodyHit(o, ch.id) ? '正文已出场' : ''"
+          class="cast-tag"
+          :class="{ inbody: !!bodyHit(o, ch.id) }"
         >
-          <input
-            type="checkbox"
-            :checked="castIdsOf(o).includes(ch.id)"
-            @change="toggleCast(o, ch.id)"
-          />
           {{ ch.name }}
-          <em v-if="bodyHit(o, ch.id)" class="badge">正文</em>
-        </label>
+          <em v-if="bodyHit(o, ch.id)" class="badge">文</em>
+          <button
+            type="button"
+            class="cast-x"
+            :disabled="saving === o.id"
+            :aria-label="'移除 ' + ch.name"
+            @click="removeCast(o, ch.id)"
+          >
+            ×
+          </button>
+        </span>
+        <button class="cast-add" type="button" title="加入出场" @click="toggleAdd(o)">+</button>
       </div>
-      <button class="ghost" type="button" style="margin-top: 4px" @click="openCastDesk">+ 去角色台新建并回来勾选</button>
+
+      <div v-if="addForId === o.id" class="cast-picker">
+        <input v-model="addQ" placeholder="搜索角色库…" />
+        <div class="cast-picker-list">
+          <button
+            v-for="ch in candidates(o)"
+            :key="ch.id"
+            type="button"
+            class="ghost"
+            @click="addCast(o, ch.id)"
+          >
+            {{ ch.name }}
+            <small v-if="ch.role"> · {{ ch.role }}</small>
+          </button>
+          <p v-if="!candidates(o).length" class="hint">没有可加入的角色</p>
+        </div>
+        <div class="form-row" style="margin-top: 8px; flex-wrap: wrap">
+          <input v-model="newName" placeholder="新建姓名" style="flex: 1; min-width: 100px" />
+          <input v-model="newRole" placeholder="身份" style="flex: 1; min-width: 80px" />
+          <button type="button" :disabled="creating || !newName.trim()" @click="createAndAdd(o)">
+            新建并加入
+          </button>
+        </div>
+      </div>
 
       <div v-if="o.hasBody" class="body-cast">
         <div class="hint">正文已出场（事实）</div>
-        <div v-if="o.bodyCast?.length" class="cast-chips">
-          <button
-            v-for="h in o.bodyCast"
-            :key="h.characterId"
-            class="ghost appear-chip"
-            type="button"
-            @click="openWrite(o, h)"
-          >
-            {{ h.name }} ×{{ h.count || 0 }}
-          </button>
+        <div v-if="o.bodyCast?.length" class="cast-tag-row">
+          <span v-for="h in o.bodyCast" :key="h.characterId" class="cast-tag readonly">
+            <button type="button" class="linkish" @click="openWrite(o, h)">
+              {{ h.name }} ×{{ h.count || 0 }}
+            </button>
+            <button
+              v-if="!castIdsOf(o).includes(h.characterId)"
+              type="button"
+              class="ghost appear-chip"
+              @click="addFromBody(o, h)"
+            >
+              未进纲 · 加入计划
+            </button>
+          </span>
         </div>
         <p v-else class="hint">有正文但尚未索引到角色名（确认章后会更新出场）。</p>
         <p v-if="o.castConflict" class="err" style="margin-top: 6px">
@@ -255,7 +376,6 @@ watch(() => work.bundle?.appearances?.length, load)
           <template v-if="o.onlyInBody?.length">
             · 仅在文：{{ o.onlyInBody.map((h) => h.name).join('、') }}
           </template>
-          。生成可能按章纲带人，正文里仍有被移出角色的戏份。
         </p>
       </div>
 

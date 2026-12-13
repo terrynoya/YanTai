@@ -3,11 +3,20 @@ package model
 import "time"
 
 type Work struct {
-	ID        string    `gorm:"primaryKey;size:36" json:"id"`
-	Title     string    `gorm:"size:200;not null" json:"title"`
-	Genre     string    `gorm:"size:80" json:"genre"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID                      string    `gorm:"primaryKey;size:36" json:"id"`
+	Title                   string    `gorm:"size:200;not null" json:"title"`
+	Genre                   string    `gorm:"size:80" json:"genre"`
+	Audience                string    `gorm:"size:40" json:"audience"`
+	Language                string    `gorm:"size:40" json:"language"`
+	POV                     string    `gorm:"size:40" json:"pov"`
+	ChapterCount            int       `json:"chapterCount"`
+	TargetWords             int       `json:"targetWords"`
+	WordsPerChapterOverride int       `json:"wordsPerChapterOverride"`
+	WordsPerChapterLocked   bool      `json:"wordsPerChapterLocked"`
+	StyleGuide              string    `gorm:"type:text" json:"styleGuide"`
+	ThemeOneLiner           string    `gorm:"size:400" json:"themeOneLiner"`
+	CreatedAt               time.Time `json:"createdAt"`
+	UpdatedAt               time.Time `json:"updatedAt"`
 }
 
 type WorkLease struct {

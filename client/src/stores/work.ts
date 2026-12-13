@@ -8,7 +8,7 @@ export const useWorkStore = defineStore('work', () => {
   const chapterId = ref('')
   const highlightLabels = ref<string[]>([])
   const highlightOffset = ref<number | null>(null)
-  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'cast'>('canvas')
+  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'cast' | 'setup'>('canvas')
   const error = ref('')
 
   const page = computed(() => bundle.value?.pages.find((p) => p.id === pageId.value) || bundle.value?.pages[0])

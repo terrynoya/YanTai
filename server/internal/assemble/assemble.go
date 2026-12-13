@@ -86,6 +86,9 @@ func MaterialBrief(in Input) string {
 		u.WriteString("　类型：" + in.Work.Genre)
 	}
 	u.WriteString("\n")
+	if sg := strings.TrimSpace(in.Work.StyleGuide); sg != "" {
+		u.WriteString("【叙事风格】" + clip(sg, 400) + "\n")
+	}
 	if in.Chapter != nil {
 		u.WriteString(fmt.Sprintf("当前章：第 %d 章《%s》（%s）\n", in.Chapter.Idx, in.Chapter.Title, in.Chapter.Status))
 	}
@@ -176,7 +179,13 @@ func Messages(in Input) []llm.Message {
 	if in.Work.Genre != "" {
 		u.WriteString("　类型：" + in.Work.Genre)
 	}
+	if in.Work.POV != "" {
+		u.WriteString("　人称：" + in.Work.POV)
+	}
 	u.WriteString("\n")
+	if sg := strings.TrimSpace(in.Work.StyleGuide); sg != "" {
+		u.WriteString("【叙事风格】" + clip(sg, 600) + "\n")
+	}
 	if in.Chapter != nil {
 		u.WriteString(fmt.Sprintf("写作章：第 %d 章《%s》\n", in.Chapter.Idx, in.Chapter.Title))
 		if strings.TrimSpace(in.Chapter.Body) != "" {

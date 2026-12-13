@@ -93,6 +93,28 @@ func TestRejectProseFragments(t *testing.T) {
 	}
 }
 
+func TestRejectAdverbsBeforeSpeech(t *testing.T) {
+	for _, junk := range []string{"应该", "直接"} {
+		if LooksLikeName(junk) {
+			t.Fatalf("LooksLikeName(%s)=true", junk)
+		}
+	}
+	text := "应该说：「先走。」直接说：「别吵。」程野说：「行。」程野问：「谁？」"
+	hits := ExtractMin(text, nil, 20, 1)
+	got := map[string]int{}
+	for _, h := range hits {
+		got[h.Name] = h.Count
+	}
+	for _, junk := range []string{"应该", "直接"} {
+		if _, ok := got[junk]; ok {
+			t.Fatalf("junk %s in %v", junk, got)
+		}
+	}
+	if got["程野"] < 1 {
+		t.Fatalf("missed 程野: %v", got)
+	}
+}
+
 func TestRejectOfficeNounsAndMotion(t *testing.T) {
 	for _, junk := range []string{"探出头", "公司", "咖啡"} {
 		if LooksLikeName(junk) {

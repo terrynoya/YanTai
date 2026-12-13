@@ -226,7 +226,7 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 	}
 	maxChars := req.MaxChars
 	if maxChars < 400 {
-		maxChars = 1800
+		maxChars = DefaultDraftMaxChars(work)
 	}
 	if maxChars > 8000 {
 		maxChars = 8000
@@ -278,7 +278,8 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		{Role: "system", Content: agentSystemPrompt(intent)},
 		{Role: "user", Content: "【引用摘要】\n" + brief + "\n【作者指示】（必须优先执行）\n" + instr},
 	}
-	tools := filterToolsForIntent(agentToolSpecs(), intent)
+	rc.Tools = rc.buildRegistry()
+	tools := rc.Tools.ForIntent(intent)
 	_ = writeSSE(s, "step", map[string]any{"kind": "intent", "text": "任务意图：" + intentLabel(intent)})
 	mutated := false
 	const maxRounds = 8
@@ -364,6 +365,8 @@ func intentLabel(intent string) string {
 	switch intent {
 	case "create_character":
 		return "维护角色库（禁止起草正文）"
+	case "setup":
+		return "作品定调"
 	case "draft":
 		return "起草正文"
 	case "analyze":
