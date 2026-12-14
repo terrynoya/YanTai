@@ -10,6 +10,7 @@ import CharacterDesk from '../components/cast/CharacterDesk.vue'
 import WorkSetup from '../components/setup/WorkSetup.vue'
 import ChapterStructure from '../components/structure/ChapterStructure.vue'
 import Timeline from '../components/timeline/Timeline.vue'
+import { usePaneWidths } from '../composables/usePaneWidths'
 import { rememberWork } from '../lastWork'
 import { acquireLease, startLeaseHeartbeat, stopLeaseHeartbeat } from '../session'
 import { useCitationStore } from '../stores/citation'
@@ -20,6 +21,12 @@ const route = useRoute()
 const router = useRouter()
 const work = useWorkStore()
 const citations = useCitationStore()
+const { widths: paneWidths, dragging: paneDragging, startDrag: startPaneDrag } = usePaneWidths()
+const workbenchStyle = computed(() => ({
+  gridTemplateColumns: `${paneWidths.value.left}px minmax(0, 1fr) ${paneWidths.value.right}px`,
+  '--ne-left': `${paneWidths.value.left}px`,
+  '--ne-right': `${paneWidths.value.right}px`,
+}))
 const canvas = ref<{
   addCharacter: (id: string) => void
   addLocation: (id: string) => void
@@ -484,7 +491,12 @@ async function loadOverview() {
 
 <template>
   <div v-if="err" class="library">{{ err }}</div>
-  <div v-else-if="work.bundle" class="workbench">
+  <div
+    v-else-if="work.bundle"
+    class="workbench"
+    :class="{ 'is-resizing': !!paneDragging }"
+    :style="workbenchStyle"
+  >
     <aside class="pane">
       <div class="pane-h">作品</div>
       <div class="side-section">
@@ -637,6 +649,12 @@ async function loadOverview() {
       </div>
     </aside>
 
+    <div
+      class="pane-resizer pane-resizer-left"
+      title="拖动调整左栏宽度"
+      @pointerdown="startPaneDrag('left', $event)"
+    />
+
     <main class="mid">
       <div class="mid-bar">
         <button class="tab" :class="{ active: work.midView === 'canvas' }" type="button" @click="showCanvas">关系</button>
@@ -713,6 +731,12 @@ async function loadOverview() {
         </div>
       </section>
     </main>
+
+    <div
+      class="pane-resizer pane-resizer-right"
+      title="拖动调整 Agent 栏宽度"
+      @pointerdown="startPaneDrag('right', $event)"
+    />
 
     <AgentPane />
   </div>

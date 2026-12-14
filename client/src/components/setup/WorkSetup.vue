@@ -184,7 +184,7 @@ async function save() {
 
     <label class="setup-field">
       <span>一句话卖点</span>
-      <input v-model="themeOneLiner" placeholder="可选" />
+      <textarea v-model="themeOneLiner" rows="3" placeholder="可选：谁、在什么处境、要做什么、最大阻碍" />
     </label>
     <label class="setup-field">
       <span>叙事风格 / 文风</span>

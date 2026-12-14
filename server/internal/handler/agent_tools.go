@@ -472,6 +472,10 @@ func detectInstructionIntent(instr string) string {
 	if s == "" {
 		return "general"
 	}
+	// 「补全章纲 + 按纲加角色」等复合任务必须走通用目录，不能收成只建角色。
+	if llmLooksCompoundTask(s) {
+		return "general"
+	}
 	if llmLooksCreateChars(s) {
 		return "create_character"
 	}
@@ -485,6 +489,26 @@ func detectInstructionIntent(instr string) string {
 		return "draft"
 	}
 	return "general"
+}
+
+func llmLooksCompoundTask(s string) bool {
+	hasOutline := strings.Contains(s, "章纲") || strings.Contains(s, "纲章") || strings.Contains(s, "节拍") || strings.Contains(s, "计划出场")
+	hasSetup := strings.Contains(s, "定调")
+	hasCast := strings.Contains(s, "角色") || strings.Contains(s, "人物") || strings.Contains(s, "角色库")
+	parts := 0
+	if hasOutline {
+		parts++
+	}
+	if hasSetup && (strings.Contains(s, "补全") || strings.Contains(s, "根据") || hasOutline) {
+		parts++
+	}
+	if hasCast && (strings.Contains(s, "增加") || strings.Contains(s, "添加") || strings.Contains(s, "新建") || strings.Contains(s, "规划")) {
+		parts++
+	}
+	if hasOutline && (hasCast || hasSetup) {
+		return true
+	}
+	return parts >= 2
 }
 
 func llmLooksSetup(s string) bool {

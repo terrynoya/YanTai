@@ -15,6 +15,25 @@ const chatEl = ref<HTMLElement | null>(null)
 const canRun = computed(() => !!work.bundle && !agent.running)
 const locked = computed(() => work.chapter?.status === 'confirmed')
 
+/** 占位随中栏 midView；只改提示，不改指示内容、不锁工具。见 Agent执行器设计 §3.1 */
+const placeholder = computed(() => {
+  switch (work.midView) {
+    case 'setup':
+      return '例如：定调改成都市悬疑，30 章，15 万字；或把文风改成冷静克制'
+    case 'cast':
+      return '例如：在角色库增加程野（法医）、林晚（记者）；或给××补一句简介'
+    case 'structure':
+      return '例如：把第 2 章节拍改成码头摊牌；计划出场加上程野'
+    case 'write':
+      return '例如：按引用扩写码头一夜；或续写到文件袋拆开'
+    case 'timeline':
+      return '例如：说明××与××首次同场应在第几章；或标出时间线空档'
+    case 'canvas':
+    default:
+      return '例如：框选角色后写他们在××的一夜；或说明两人关系'
+  }
+})
+
 async function scrollChat() {
   await nextTick()
   const el = chatEl.value
@@ -34,6 +53,8 @@ async function run() {
     agent.error = '请输入指示，或先放入引用再执行。'
     return
   }
+  const sent = instruction.value.trim()
+  instruction.value = ''
   agent.running = true
   agent.resetRun()
   abort.value?.abort()
@@ -51,7 +72,7 @@ async function run() {
       {
         chapterId: work.chapter?.id || '',
         writingChapterIndex: work.chapter?.idx || 0,
-        instruction: instruction.value.trim(),
+        instruction: sent,
         citationIds: citations.items.map((c) => c.id),
       },
       (event, data) => {
@@ -144,7 +165,7 @@ function onKeydown(e: KeyboardEvent) {
         <textarea
           v-model="instruction"
           rows="3"
-          placeholder="指示 Agent，例如：定调改成都市悬疑、30章15万字；在角色库增加程野；或扩写码头一夜。"
+          :placeholder="placeholder"
           @keydown="onKeydown"
         />
         <button

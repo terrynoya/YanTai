@@ -99,6 +99,40 @@ a { color: var(--seal); text-decoration: none; }
   min-height: 0;
   overflow: hidden;
 }
+.workbench {
+  grid-template-columns: 252px minmax(0, 1fr) 380px;
+  /* 左 | 手柄 | 中 | 手柄 | 右 — 手柄用绝对定位叠在分界上，不占列 */
+  position: relative;
+}
+.workbench.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+.workbench.is-resizing * {
+  cursor: col-resize !important;
+}
+.pane-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 8;
+  cursor: col-resize;
+  background: transparent;
+}
+.pane-resizer:hover,
+.workbench.is-resizing .pane-resizer {
+  background: color-mix(in srgb, var(--seal) 28%, transparent);
+}
+.pane-resizer-left {
+  /* left edge of mid column ≈ left pane width; set via inline from JS if needed */
+  left: var(--ne-left, 252px);
+  margin-left: -3px;
+}
+.pane-resizer-right {
+  right: var(--ne-right, 380px);
+  margin-right: -3px;
+}
 .review-mid {
   overflow: auto;
   padding: 20px 28px;
@@ -705,19 +739,43 @@ a { color: var(--seal); text-decoration: none; }
   border-style: solid;
   background: #fffaf3;
 }
-.cast-picker {
+.cast-add-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(43, 36, 28, 0.35);
+}
+.cast-add-card {
+  width: min(440px, 100%);
+  max-height: min(80vh, 560px);
+  overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px;
-  margin: 0 0 8px;
-  background: #f7f1e6;
+  border-radius: 10px;
+  padding: 14px 16px 16px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  font-family: sans-serif;
+}
+.cast-add-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.cast-add-card > input {
+  width: 100%;
 }
 .cast-picker-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 8px;
-  max-height: 140px;
+  margin-top: 10px;
+  max-height: 220px;
   overflow: auto;
 }
 .cast-picker-list .ghost {

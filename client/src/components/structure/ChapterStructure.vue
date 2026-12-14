@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, api, type Character } from '../../api'
 import { useCitationStore } from '../../stores/citation'
 import { useWorkStore } from '../../stores/work'
@@ -174,7 +174,6 @@ async function createAndAdd(o: Outline) {
     newName.value = ''
     newRole.value = ''
     addCast(o, ch.id)
-    addForId.value = ''
   } catch (e: any) {
     err.value = e.message || String(e)
   } finally {
@@ -254,14 +253,31 @@ function openCastDesk() {
   work.midView = 'cast'
 }
 
-function toggleAdd(o: Outline) {
-  addForId.value = addForId.value === o.id ? '' : o.id
+const addTarget = computed(() => items.value.find((x) => x.id === addForId.value) || null)
+
+function openAdd(o: Outline) {
+  addForId.value = o.id
   addQ.value = ''
   newName.value = ''
   newRole.value = ''
 }
 
-onMounted(load)
+function closeAdd() {
+  addForId.value = ''
+  addQ.value = ''
+  newName.value = ''
+  newRole.value = ''
+}
+
+function onAddKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && addForId.value) closeAdd()
+}
+
+onMounted(() => {
+  load()
+  window.addEventListener('keydown', onAddKey)
+})
+onUnmounted(() => window.removeEventListener('keydown', onAddKey))
 watch(() => work.bundle?.id, load)
 watch(() => work.bundle?.chapters?.length, load)
 watch(() => work.bundle?.appearances?.length, load)
@@ -323,31 +339,7 @@ watch(() => work.bundle?.appearances?.length, load)
             ×
           </button>
         </span>
-        <button class="cast-add" type="button" title="加入出场" @click="toggleAdd(o)">+</button>
-      </div>
-
-      <div v-if="addForId === o.id" class="cast-picker">
-        <input v-model="addQ" placeholder="搜索角色库…" />
-        <div class="cast-picker-list">
-          <button
-            v-for="ch in candidates(o)"
-            :key="ch.id"
-            type="button"
-            class="ghost"
-            @click="addCast(o, ch.id)"
-          >
-            {{ ch.name }}
-            <small v-if="ch.role"> · {{ ch.role }}</small>
-          </button>
-          <p v-if="!candidates(o).length" class="hint">没有可加入的角色</p>
-        </div>
-        <div class="form-row" style="margin-top: 8px; flex-wrap: wrap">
-          <input v-model="newName" placeholder="新建姓名" style="flex: 1; min-width: 100px" />
-          <input v-model="newRole" placeholder="身份" style="flex: 1; min-width: 80px" />
-          <button type="button" :disabled="creating || !newName.trim()" @click="createAndAdd(o)">
-            新建并加入
-          </button>
-        </div>
+        <button class="cast-add" type="button" title="加入出场" @click="openAdd(o)">+</button>
       </div>
 
       <div v-if="o.hasBody" class="body-cast">
@@ -391,5 +383,50 @@ watch(() => work.bundle?.appearances?.length, load)
       </div>
     </div>
     <p v-if="!items.length" class="hint" style="padding: 12px">还没有章节。先在左栏新建或导入一章。</p>
+
+    <div
+      v-if="addTarget"
+      class="cast-add-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cast-add-title"
+      @click.self="closeAdd"
+    >
+      <div class="cast-add-card">
+        <div class="cast-add-head">
+          <strong id="cast-add-title">加入出场 · 第{{ addTarget.idx }}章</strong>
+          <button class="ghost" type="button" @click="closeAdd">关闭</button>
+        </div>
+        <input v-model="addQ" autofocus placeholder="搜索角色库…" />
+        <div class="cast-picker-list">
+          <button
+            v-for="ch in candidates(addTarget)"
+            :key="ch.id"
+            type="button"
+            class="ghost"
+            @click="addCast(addTarget, ch.id)"
+          >
+            {{ ch.name }}
+            <small v-if="ch.role"> · {{ ch.role }}</small>
+          </button>
+          <p v-if="!candidates(addTarget).length" class="hint">没有可加入的角色</p>
+        </div>
+        <div class="hint" style="margin-top: 12px">或新建角色并加入本章</div>
+        <div class="form-row" style="margin-top: 6px; flex-wrap: wrap">
+          <input v-model="newName" placeholder="新建姓名" style="flex: 1; min-width: 100px" />
+          <input v-model="newRole" placeholder="身份" style="flex: 1; min-width: 80px" />
+          <button
+            type="button"
+            :disabled="creating || !newName.trim()"
+            @click="createAndAdd(addTarget)"
+          >
+            新建并加入
+          </button>
+        </div>
+        <div class="form-row" style="margin-top: 14px; justify-content: flex-end">
+          <button type="button" @click="closeAdd">完成</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

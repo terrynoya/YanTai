@@ -249,7 +249,8 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		Threads:       threadFacts,
 	}
 	bind := assemble.Explain(in)
-	fp := sourceFingerprint(chapterPtr, chars, rels, req.CitationIDs)
+	// 绑定指纹只含「写作章 + 引用篮实体」，不含章纲顺带注入的角色，否则空篮+有纲会首轮误中止。
+	fp := a.bindFingerprint(chapterPtr, parsed)
 
 	c.SetStatusCode(consts.StatusOK)
 	s := sse.NewStream(c)
@@ -309,6 +310,7 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 					out := rc.execTool(call.Function.Name, call.Function.Arguments)
 					if out.Mutated {
 						mutated = true
+						rc.FP = a.bindFingerprint(rc.Chapter, rc.Parsed)
 					}
 					st := "ok"
 					if !out.OK {
@@ -340,6 +342,8 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 			out := rc.execTool(name, call.Function.Arguments)
 			if out.Mutated {
 				mutated = true
+				// Agent 自身写库不算「外部改绑」；刷新指纹后继续多轮。
+				rc.FP = a.bindFingerprint(rc.Chapter, rc.Parsed)
 			}
 			status := "ok"
 			if !out.OK {
@@ -377,11 +381,25 @@ func intentLabel(intent string) string {
 }
 
 func (a *API) bindChanged(ch *model.Chapter, parsed citationParts, fp string) bool {
+	now, ok := a.bindFingerprintOK(ch, parsed)
+	if !ok {
+		return true
+	}
+	return now != fp
+}
+
+// bindFingerprint 与 bindChanged 使用同一套实体集合（写作章 + 引用篮），避免章纲注入角色污染指纹。
+func (a *API) bindFingerprint(ch *model.Chapter, parsed citationParts) string {
+	fp, _ := a.bindFingerprintOK(ch, parsed)
+	return fp
+}
+
+func (a *API) bindFingerprintOK(ch *model.Chapter, parsed citationParts) (string, bool) {
 	var chapterPtr *model.Chapter
 	if ch != nil {
 		var nowCh model.Chapter
 		if a.DB.First(&nowCh, "id = ?", ch.ID).Error != nil {
-			return true
+			return "", false
 		}
 		chapterPtr = &nowCh
 	}
@@ -389,14 +407,14 @@ func (a *API) bindChanged(ch *model.Chapter, parsed citationParts, fp string) bo
 	if len(parsed.Chars) > 0 {
 		a.DB.Where("id IN ?", parsed.Chars).Find(&chars)
 		if len(chars) < len(parsed.Chars) {
-			return true
+			return "", false
 		}
 	}
 	var rels []model.Relation
 	if len(parsed.Rels) > 0 {
 		a.DB.Where("id IN ?", parsed.Rels).Find(&rels)
 		if len(rels) < len(parsed.Rels) {
-			return true
+			return "", false
 		}
 	}
 	ids := make([]string, 0, len(parsed.Chars)+len(parsed.Rels)+len(parsed.Locs)+len(parsed.Events)+len(parsed.Chapters)+len(parsed.Passages)*2)
@@ -416,7 +434,7 @@ func (a *API) bindChanged(ch *model.Chapter, parsed citationParts, fp string) bo
 	for _, p := range parsed.Passages {
 		ids = append(ids, "passage:"+p.ChapterID)
 	}
-	return sourceFingerprint(chapterPtr, chars, rels, ids) != fp
+	return sourceFingerprint(chapterPtr, chars, rels, ids), true
 }
 
 func sourceFingerprint(ch *model.Chapter, chars []model.Character, rels []model.Relation, citationIDs []string) string {
