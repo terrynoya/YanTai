@@ -225,6 +225,12 @@ func (rc *agentRunCtx) toolUpsertOutline(args map[string]any) toolOutcome {
 	if beat, ok := args["beat"]; ok {
 		row.Beat = strings.TrimSpace(fmt.Sprint(beat))
 	}
+	if theme, ok := args["theme"]; ok {
+		row.Theme = strings.TrimSpace(fmt.Sprint(theme))
+	}
+	if syn, ok := args["synopsis"]; ok {
+		row.Synopsis = strings.TrimSpace(fmt.Sprint(syn))
+	}
 	if forbid, ok := args["forbid"]; ok {
 		row.Forbid = strings.TrimSpace(fmt.Sprint(forbid))
 	}
@@ -269,7 +275,15 @@ func (rc *agentRunCtx) toolUpsertOutline(args map[string]any) toolOutcome {
 		return toolOutcome{OK: false, Summary: "保存章纲失败", Content: err.Error()}
 	}
 	rc.API.syncPlanEvent(row)
-	return toolOutcome{OK: true, Mutated: true, Summary: fmt.Sprintf("已更新第%d章章纲", row.Idx), Content: `{"ok":true}`}
+	view := map[string]any{
+		"ok": true, "idx": row.Idx, "beat": row.Beat, "theme": row.Theme,
+		"synopsisLen": len([]rune(row.Synopsis)), "forbid": row.Forbid,
+	}
+	return toolOutcome{
+		OK: true, Mutated: true,
+		Summary: fmt.Sprintf("已更新第%d章章纲（提纲 %d 字）", row.Idx, len([]rune(row.Synopsis))),
+		Content: agenttool.MustJSON(view), Data: view,
+	}
 }
 
 func (rc *agentRunCtx) toolGetWorkSetup() toolOutcome {
@@ -449,10 +463,11 @@ func agentSystemPrompt(intent string) string {
 1. 用 tools 完成任务；不要只口头说「已添加」却不调用。
 2. 指示是增加/添加/新建角色 → 只用 create_character（可多次），禁止 draft_chapter_body。
 3. 指示是定调/类型/章数/总字数/文风/人称 → 用 get_work_setup / upsert_work_setup，禁止 draft_chapter_body。
-4. 指示才是写/扩写/续写/改写正文 → 才用 draft_chapter_body。
-5. 只读分析用 analyze。
-6. 不要编造未在引用或工具结果中出现的设定。
-7. 完成后用简短中文汇报。`
+4. 指示是补全/改章纲 → 必须调用 upsert_outline：beat（一句话钩子）、theme（主题）、synopsis（完整提纲：分场流程与写作思路，主槽）、castIds/placeNames/forbid；禁止只把提纲写在回复里而不落库。
+5. 指示才是写/扩写/续写/改写正文 → 才用 draft_chapter_body。
+6. 只读分析用 analyze。
+7. 不要编造未在引用或工具结果中出现的设定。
+8. 完成后用简短中文汇报。`
 	switch intent {
 	case "create_character":
 		return base + "\n本轮任务判定：维护角色库。禁止调用 draft_chapter_body / analyze。"

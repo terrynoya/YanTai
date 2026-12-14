@@ -238,9 +238,21 @@ func (a *API) PreviewManifest(ctx context.Context, c *app.RequestContext) {
 	var outline *model.ChapterOutline
 	if chapter != nil {
 		outline = a.outlineForChapter(work.ID, chapter.ID, chapter.Idx)
-		if outline != nil && strings.TrimSpace(outline.Beat) != "" {
+		if outline != nil && (strings.TrimSpace(outline.Beat) != "" || strings.TrimSpace(outline.Synopsis) != "" || strings.TrimSpace(outline.Theme) != "") {
+			label := strings.TrimSpace(outline.Beat)
+			if label == "" {
+				label = strings.TrimSpace(outline.Theme)
+			}
+			if label == "" {
+				rs := []rune(strings.TrimSpace(outline.Synopsis))
+				if len(rs) > 40 {
+					label = string(rs[:40]) + "…"
+				} else {
+					label = string(rs)
+				}
+			}
 			lines = append(lines, manifestLine{
-				Kind: "outline", Label: "章纲：" + outline.Beat, Source: "作者意图", Removable: false,
+				Kind: "outline", Label: "章纲：" + label, Source: "作者意图", Removable: false,
 			})
 			if names := decodeStringSlice(outline.CastJSON); len(names) > 0 {
 				var castNames []string
@@ -265,7 +277,7 @@ func (a *API) PreviewManifest(ctx context.Context, c *app.RequestContext) {
 				lines = append(lines, manifestLine{Kind: "outlineForbid", Label: "章纲禁写：" + outline.Forbid, Removable: false})
 			}
 		} else {
-			warnings = append(warnings, "本章尚无章纲节拍；可在「章纲」页先写一句话意图。")
+			warnings = append(warnings, "本章尚无章纲提纲；可在「章纲」页写钩子、主题与完整流程。")
 		}
 	}
 
@@ -402,8 +414,8 @@ func (a *API) PreviewManifest(ctx context.Context, c *app.RequestContext) {
 	if pend > 0 {
 		skipped = append(skipped, "未采用建议 "+itoa(int(pend))+" 条")
 	}
-	if outline == nil || strings.TrimSpace(outline.Beat) == "" {
-		skipped = append(skipped, "无章纲节拍")
+	if outline == nil || (strings.TrimSpace(outline.Beat) == "" && strings.TrimSpace(outline.Synopsis) == "" && strings.TrimSpace(outline.Theme) == "") {
+		skipped = append(skipped, "无章纲提纲")
 	}
 
 	c.JSON(consts.StatusOK, map[string]any{

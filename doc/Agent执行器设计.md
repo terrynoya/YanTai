@@ -118,7 +118,7 @@
 | `update_character` | 改未钉死字段 / 作者允许字段 | 立即（尊重 frozen） |
 | `list_chapters` | 列章号/标题/状态 | 只读 |
 | `create_chapter` | 新建空章 | 立即 |
-| `upsert_outline` | 写/改章纲节拍、计划出场、地点、禁写 | 立即（删出场仍走正文冲突规则；冲突则 tool 返回错误摘要，由模型说明） |
+| `upsert_outline` | 写/改完整章纲：`beat` / `theme` / `synopsis`（主槽）+ 计划出场、地点、禁写 | 立即（删出场仍走正文冲突规则；冲突则 tool 返回错误摘要，由模型说明） |
 | `draft_chapter_body` | 按引用+指示生成正文草稿 | 草稿表；须作者「写入/覆盖」 |
 | `analyze` | 只读分析（矛盾、纲文不符等） | 不写库 |
 | `get_work_setup` | 读作品定调与派生每章字数 | 只读 |

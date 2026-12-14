@@ -23,7 +23,7 @@ const placeholder = computed(() => {
     case 'cast':
       return '例如：在角色库增加程野（法医）、林晚（记者）；或给××补一句简介'
     case 'structure':
-      return '例如：把第 2 章节拍改成码头摊牌；计划出场加上程野'
+      return '例如：补全第 1 章完整章纲（钩子、主题、分场流程）；计划出场加上程野'
     case 'write':
       return '例如：按引用扩写码头一夜；或续写到文件袋拆开'
     case 'timeline':

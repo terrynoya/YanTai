@@ -195,7 +195,8 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 				}
 			}
 			outlineFact = &assemble.Outline{
-				Beat: o.Beat, Cast: castNames, Places: decodeStringSlice(o.PlacesJSON), Forbid: o.Forbid,
+				Beat: o.Beat, Theme: o.Theme, Synopsis: o.Synopsis,
+				Cast: castNames, Places: decodeStringSlice(o.PlacesJSON), Forbid: o.Forbid,
 			}
 		}
 	}

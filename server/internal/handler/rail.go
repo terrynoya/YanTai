@@ -85,22 +85,35 @@ func (a *API) GetChapterRail(ctx context.Context, c *app.RequestContext) {
 	var raw []railNode
 
 	// 章纲
-	if o := a.outlineForChapter(ch.WorkID, ch.ID, ch.Idx); o != nil && strings.TrimSpace(o.Beat) != "" {
-		title := strings.TrimSpace(o.Title)
-		if title == "" {
-			title = "章纲"
+	if o := a.outlineForChapter(ch.WorkID, ch.ID, ch.Idx); o != nil {
+		head := strings.TrimSpace(o.Beat)
+		if head == "" {
+			head = strings.TrimSpace(o.Theme)
 		}
-		castIDs := decodeStringSlice(o.CastJSON)
-		actors := a.characterNames(ch.WorkID, castIDs)
-		places := decodeStringSlice(o.PlacesJSON)
-		place := ""
-		if len(places) > 0 {
-			place = places[0]
+		if head == "" {
+			head = strings.TrimSpace(o.Synopsis)
 		}
-		raw = append(raw, railNode{
-			ID: "outline:" + o.ID, Kind: "outline", Title: clipRail(o.Beat, 16),
-			Summary: clipRail(o.Beat, 40), Offset: 0, Actors: actors, Place: place, Source: "outline",
-		})
+		if head != "" {
+			title := strings.TrimSpace(o.Title)
+			if title == "" {
+				title = "章纲"
+			}
+			castIDs := decodeStringSlice(o.CastJSON)
+			actors := a.characterNames(ch.WorkID, castIDs)
+			places := decodeStringSlice(o.PlacesJSON)
+			place := ""
+			if len(places) > 0 {
+				place = places[0]
+			}
+			sum := strings.TrimSpace(o.Beat)
+			if sum == "" {
+				sum = head
+			}
+			raw = append(raw, railNode{
+				ID: "outline:" + o.ID, Kind: "outline", Title: clipRail(sum, 16),
+				Summary: clipRail(head, 40), Offset: 0, Actors: actors, Place: place, Source: "outline",
+			})
+		}
 	}
 
 	// 事件

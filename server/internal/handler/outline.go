@@ -81,6 +81,8 @@ func (a *API) UpsertOutline(ctx context.Context, c *app.RequestContext) {
 		Idx              int      `json:"idx"`
 		Title            string   `json:"title"`
 		Beat             string   `json:"beat"`
+		Theme            string   `json:"theme"`
+		Synopsis         string   `json:"synopsis"`
 		CastIDs          []string `json:"castIds"`
 		PlaceNames       []string `json:"placeNames"`
 		ThreadIDs        []string `json:"threadIds"`
@@ -165,6 +167,8 @@ func (a *API) UpsertOutline(ctx context.Context, c *app.RequestContext) {
 	}
 
 	row.Beat = strings.TrimSpace(req.Beat)
+	row.Theme = strings.TrimSpace(req.Theme)
+	row.Synopsis = strings.TrimSpace(req.Synopsis)
 	row.Forbid = strings.TrimSpace(req.Forbid)
 	row.CastJSON = encodeStringSlice(req.CastIDs)
 	row.PlacesJSON = encodeStringSlice(req.PlaceNames)
@@ -180,8 +184,18 @@ func (a *API) UpsertOutline(ctx context.Context, c *app.RequestContext) {
 }
 
 func (a *API) syncPlanEvent(o model.ChapterOutline) {
-	if o.ChapterID == "" || strings.TrimSpace(o.Beat) == "" {
+	sum := strings.TrimSpace(o.Beat)
+	if sum == "" {
+		sum = strings.TrimSpace(o.Theme)
+	}
+	if sum == "" {
+		sum = strings.TrimSpace(o.Synopsis)
+	}
+	if o.ChapterID == "" || sum == "" {
 		return
+	}
+	if len([]rune(sum)) > 120 {
+		sum = string([]rune(sum)[:120]) + "…"
 	}
 	now := time.Now()
 	var ev model.Event
@@ -193,12 +207,12 @@ func (a *API) syncPlanEvent(o model.ChapterOutline) {
 	if err != nil {
 		_ = a.DB.Create(&model.Event{
 			ID: id.New(), WorkID: o.WorkID, ChapterID: o.ChapterID, Idx: o.Idx,
-			Title: title, Summary: o.Beat, Source: "plan", CreatedAt: now, UpdatedAt: now,
+			Title: title, Summary: sum, Source: "plan", CreatedAt: now, UpdatedAt: now,
 		}).Error
 		return
 	}
 	ev.Title = title
-	ev.Summary = o.Beat
+	ev.Summary = sum
 	ev.Idx = o.Idx
 	ev.UpdatedAt = now
 	_ = a.DB.Save(&ev).Error

@@ -66,9 +66,10 @@ func (rc *agentRunCtx) buildRegistry() *agenttool.Registry {
 	})
 	r.Register(agenttool.Def{
 		Name: "upsert_outline", Domain: "outline", Risk: agenttool.RiskMutate,
-		Description: "写入或更新某章章纲（节拍、计划出场角色 id、地点、禁写）。删已出场角色若冲突会失败。",
+		Description: "写入或更新某章完整章纲。beat=一句话钩子；theme=本章主题；synopsis=完整提纲（分场流程、写作思路，必填主槽，勿只写在回复里）；castIds/placeNames/forbid 可选。删已出场角色若冲突会失败。",
 		Parameters: map[string]any{
-			"chapterId": str, "idx": num, "beat": str, "castIds": arrStr, "placeNames": arrStr, "forbid": str,
+			"chapterId": str, "idx": num, "beat": str, "theme": str, "synopsis": str,
+			"castIds": arrStr, "placeNames": arrStr, "forbid": str,
 		},
 		IntentTags: []string{"draft"},
 		Run:        func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolUpsertOutline(args)) },

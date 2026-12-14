@@ -30,10 +30,12 @@ type Input struct {
 }
 
 type Outline struct {
-	Beat   string
-	Cast   []string
-	Places []string
-	Forbid string
+	Beat     string
+	Theme    string
+	Synopsis string
+	Cast     []string
+	Places   []string
+	Forbid   string
 }
 
 type Fact struct {
@@ -92,10 +94,16 @@ func MaterialBrief(in Input) string {
 	if in.Chapter != nil {
 		u.WriteString(fmt.Sprintf("当前章：第 %d 章《%s》（%s）\n", in.Chapter.Idx, in.Chapter.Title, in.Chapter.Status))
 	}
-	if in.Outline != nil && (strings.TrimSpace(in.Outline.Beat) != "" || len(in.Outline.Cast) > 0 || strings.TrimSpace(in.Outline.Forbid) != "") {
+	if in.Outline != nil && outlineHasContent(in.Outline) {
 		u.WriteString("【章纲】")
 		if strings.TrimSpace(in.Outline.Beat) != "" {
 			u.WriteString(" 节拍：" + in.Outline.Beat)
+		}
+		if strings.TrimSpace(in.Outline.Theme) != "" {
+			u.WriteString(" 主题：" + in.Outline.Theme)
+		}
+		if strings.TrimSpace(in.Outline.Synopsis) != "" {
+			u.WriteString(" 提纲：" + clip(in.Outline.Synopsis, 400))
 		}
 		if len(in.Outline.Cast) > 0 {
 			u.WriteString(" 计划出场：" + strings.Join(in.Outline.Cast, "、"))
@@ -202,10 +210,16 @@ func Messages(in Input) []llm.Message {
 	if in.FutureSkipped > 0 {
 		u.WriteString(fmt.Sprintf("已跳过之后 %d 章，不注入未来剧情。\n", in.FutureSkipped))
 	}
-	if in.Outline != nil && (strings.TrimSpace(in.Outline.Beat) != "" || len(in.Outline.Cast) > 0 || strings.TrimSpace(in.Outline.Forbid) != "") {
+	if in.Outline != nil && outlineHasContent(in.Outline) {
 		u.WriteString("\n【本章章纲 · 作者意图】\n")
 		if strings.TrimSpace(in.Outline.Beat) != "" {
 			u.WriteString("节拍：" + in.Outline.Beat + "\n")
+		}
+		if strings.TrimSpace(in.Outline.Theme) != "" {
+			u.WriteString("主题：" + in.Outline.Theme + "\n")
+		}
+		if strings.TrimSpace(in.Outline.Synopsis) != "" {
+			u.WriteString("完整提纲：\n" + clip(in.Outline.Synopsis, 2500) + "\n")
 		}
 		if len(in.Outline.Cast) > 0 {
 			u.WriteString("计划出场：" + strings.Join(in.Outline.Cast, "、") + "\n")
@@ -358,7 +372,7 @@ func Explain(in Input) Bind {
 	if n := len(in.Ledger); n > 0 {
 		t.WriteString(fmt.Sprintf("已注入 %d 条早于本章的入账事实。", n))
 	}
-	if in.Outline != nil && strings.TrimSpace(in.Outline.Beat) != "" {
+	if in.Outline != nil && outlineHasContent(in.Outline) {
 		t.WriteString("已注入本章章纲。")
 	}
 	if n := len(in.Threads); n > 0 {
@@ -421,6 +435,14 @@ func parseFrozen(raw string) []string {
 		return nil
 	}
 	return items
+}
+
+func outlineHasContent(o *Outline) bool {
+	if o == nil {
+		return false
+	}
+	return strings.TrimSpace(o.Beat) != "" || strings.TrimSpace(o.Theme) != "" ||
+		strings.TrimSpace(o.Synopsis) != "" || len(o.Cast) > 0 || strings.TrimSpace(o.Forbid) != ""
 }
 
 func clip(s string, n int) string {

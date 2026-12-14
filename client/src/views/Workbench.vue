@@ -666,7 +666,7 @@ async function loadOverview() {
         <span class="hint" v-if="work.midView === 'canvas'">空格/中键平移 · 左键拖出选框 · 滚轮缩放</span>
         <span class="hint" v-else-if="work.midView === 'setup'">类型 / 章数 / 总字数 → 每章建议字数 · Agent 默认挂钩</span>
         <span class="hint" v-else-if="work.midView === 'cast'">添加 / 钉死 / 出场跳转 · 不必滚左栏</span>
-        <span class="hint" v-else-if="work.midView === 'structure'">先写节拍与出场，再生成 · 与正文解耦</span>
+        <span class="hint" v-else-if="work.midView === 'structure'">完整提纲 + 出场 · 与正文解耦</span>
         <span class="hint" v-else-if="work.midView === 'timeline'">人 / 地 / 事三泳道 · 点格子跳正文</span>
         <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
         <span style="flex: 1" />

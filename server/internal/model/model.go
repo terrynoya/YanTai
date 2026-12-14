@@ -177,6 +177,7 @@ type NarrativeThread struct {
 }
 
 // ChapterOutline 章纲：作者意图，与正文解耦；写第 N 章时可注入。
+// Beat=一句话钩子；Theme=本章主题；Synopsis=完整提纲（流程/分场/写作思路）。
 type ChapterOutline struct {
 	ID            string    `gorm:"primaryKey;size:36" json:"id"`
 	WorkID        string    `gorm:"size:36;index;not null" json:"workId"`
@@ -184,6 +185,8 @@ type ChapterOutline struct {
 	Idx           int       `gorm:"not null;index" json:"idx"`
 	Title         string    `gorm:"size:200" json:"title"`
 	Beat          string    `gorm:"type:text" json:"beat"`
+	Theme         string    `gorm:"type:text" json:"theme"`
+	Synopsis      string    `gorm:"type:text" json:"synopsis"`
 	CastJSON      string    `gorm:"type:text" json:"castJson"`
 	PlacesJSON    string    `gorm:"type:text" json:"placesJson"`
 	ThreadIDsJSON string    `gorm:"type:text" json:"threadIdsJson"`

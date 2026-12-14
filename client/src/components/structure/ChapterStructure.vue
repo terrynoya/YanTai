@@ -12,6 +12,8 @@ type Outline = {
   idx: number
   title: string
   beat: string
+  theme: string
+  synopsis: string
   castJson: string
   placesJson: string
   forbid: string
@@ -52,6 +54,8 @@ async function load() {
     items.value = (res.items || []).map((o) => ({
       ...o,
       beat: o.beat || '',
+      theme: o.theme || '',
+      synopsis: o.synopsis || '',
       forbid: o.forbid || '',
       placeNames: o.placeNames || [],
       bodyCast: o.bodyCast || [],
@@ -106,6 +110,8 @@ async function save(o: Outline, forceOutlineOnly = false) {
       idx: o.idx,
       title: o.title,
       beat: o.beat,
+      theme: o.theme,
+      synopsis: o.synopsis,
       castIds: castIdsOf(o),
       placeNames: placeNamesOf(o),
       forbid: o.forbid,
@@ -287,7 +293,7 @@ watch(() => work.bundle?.appearances?.length, load)
   <div class="structure">
     <p v-if="err" class="err">{{ err }}</p>
     <p class="hint" style="padding: 8px 12px">
-      先写一句话节拍与计划出场，再生成正文。出场用标签管理：点 × 移除，点 + 加入；改完后点「保存章纲」。
+      章纲是完整提纲：一句话钩子 + 主题 + 分场流程/写作思路，不看正文也应能看懂本章。出场用标签 × / +；改完点「保存章纲」。
       <a href="#" @click.prevent="openCastDesk">打开角色台</a>
     </p>
 
@@ -317,7 +323,16 @@ watch(() => work.bundle?.appearances?.length, load)
           <a href="#" @click.prevent="openWrite(o)">打开正文</a>
         </small>
       </div>
-      <textarea v-model="o.beat" rows="2" placeholder="一句话节拍，例如：码头摊牌，文件袋仍未拆开" />
+      <div class="hint" style="margin-top: 4px">一句话钩子</div>
+      <textarea v-model="o.beat" rows="2" placeholder="例如：码头摊牌，文件袋仍未拆开" />
+      <div class="hint" style="margin-top: 8px">本章主题</div>
+      <input v-model="o.theme" placeholder="可选：本章要立住的情绪、命题或信息差" />
+      <div class="hint" style="margin-top: 8px">完整提纲（流程 / 分场 / 写作思路）</div>
+      <textarea
+        v-model="o.synopsis"
+        rows="8"
+        placeholder="分场或节拍列表、故事流程、写作思路。例如：&#10;1. 写字楼整理报建资料&#10;2. 日期/档案异常，周正压下&#10;3. 旧城区核对门牌，赵铁生漏话&#10;4. 与林晚短暂交锋&#10;5. 收束：照片被删与未知来电"
+      />
 
       <div class="hint" style="margin-top: 8px">计划出场</div>
       <div class="cast-tag-row">
