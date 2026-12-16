@@ -23,7 +23,7 @@ const placeholder = computed(() => {
     case 'cast':
       return '例如：在角色库增加程野（法医）、林晚（记者）；或给××补一句简介'
     case 'structure':
-      return '例如：补全第 1 章完整章纲（钩子、主题、分场流程）；计划出场加上程野'
+      return '例如：补全第 1 章章纲；或按章纲拆成 5 场场景链（plan_scenes）'
     case 'write':
       return '例如：按引用扩写码头一夜；或续写到文件袋拆开'
     case 'timeline':
@@ -44,6 +44,22 @@ watch(
   () => [agent.steps.length, agent.preview.length],
   () => {
     void scrollChat()
+  },
+)
+
+watch(
+  () => agent.pendingInstruction,
+  (text) => {
+    if (!text) return
+    instruction.value = text
+    const auto = agent.pendingAutoRun
+    agent.pendingInstruction = ''
+    agent.pendingAutoRun = false
+    if (auto) {
+      void nextTick(() => {
+        if (canRun.value && instruction.value.trim()) void run()
+      })
+    }
   },
 )
 
@@ -89,6 +105,7 @@ async function run() {
         if (event === 'delta') agent.preview += data.text || ''
         if (event === 'draft') {
           agent.draftId = data.draftId || ''
+          agent.draftSceneId = data.sceneId || ''
           if (data.content) agent.preview = data.content
         }
         if (event === 'done') {
@@ -100,6 +117,7 @@ async function run() {
     )
     if (agent.mutated && work.bundle) {
       await work.load(work.bundle.id)
+      agent.bumpContent()
     }
   } catch (e: any) {
     if (e?.name !== 'AbortError') agent.error = e.message || String(e)
@@ -114,11 +132,16 @@ function stop() {
 
 async function accept(mode: 'append' | 'replace') {
   if (!agent.draftId) return
-  const res = await api.post<{ chapter: Chapter }>(`/api/v1/agent/drafts/${agent.draftId}/accept`, { mode })
+  // 场景草稿：服务端按 sceneId 拼入 bodyRange，mode 忽略
+  const res = await api.post<{ chapter: Chapter }>(`/api/v1/agent/drafts/${agent.draftId}/accept`, {
+    mode: agent.draftSceneId ? 'replace' : mode,
+  })
   work.replaceChapter(res.chapter)
   work.midView = 'write'
   if (work.bundle) await work.load(work.bundle.id)
   agent.draftId = ''
+  agent.draftSceneId = ''
+  agent.bumpContent()
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -136,8 +159,13 @@ function onKeydown(e: KeyboardEvent) {
       <span class="hint" v-if="agent.running">执行中…</span>
       <span style="flex: 1" />
       <template v-if="agent.draftId">
-        <button class="ghost" type="button" :disabled="locked" @click="accept('append')">写入本章</button>
-        <button class="ghost" type="button" :disabled="locked" @click="accept('replace')">覆盖本章</button>
+        <template v-if="agent.draftSceneId">
+          <button type="button" :disabled="locked" @click="accept('replace')">写入本场</button>
+        </template>
+        <template v-else>
+          <button class="ghost" type="button" :disabled="locked" @click="accept('append')">写入本章</button>
+          <button class="ghost" type="button" :disabled="locked" @click="accept('replace')">覆盖本章</button>
+        </template>
       </template>
       <button v-if="agent.running" class="ghost" type="button" @click="stop">停止</button>
     </div>
@@ -149,7 +177,9 @@ function onKeydown(e: KeyboardEvent) {
       <p v-else-if="!agent.steps.length" class="hint">
         步骤与回复会出现在这里。在下方输入指示后点右下角执行（Ctrl+Enter）。
       </p>
-      <p v-if="agent.draftId && !locked" class="hint">有正文草稿待采纳，可用上方「写入/覆盖本章」。</p>
+      <p v-if="agent.draftId && !locked" class="hint">
+        {{ agent.draftSceneId ? '有单场正文草稿，点「写入本场」拼入该场景区间。' : '有正文草稿待采纳，可用上方「写入/覆盖本章」。' }}
+      </p>
       <p v-if="locked" class="hint">本章已确认。可继续执行其他操作；写入正文须先「重开修改」。</p>
     </div>
 

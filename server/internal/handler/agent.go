@@ -195,9 +195,20 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 				}
 			}
 			outlineFact = &assemble.Outline{
-				Beat: o.Beat, Theme: o.Theme, Synopsis: o.Synopsis,
+				Beat: o.Beat, Beats: outlineBeatsOf(*o), Theme: o.Theme, Synopsis: o.Synopsis,
 				Cast: castNames, Places: decodeStringSlice(o.PlacesJSON), Forbid: o.Forbid,
 			}
+		}
+	}
+	var sceneFacts []assemble.Scene
+	if chapterPtr != nil {
+		sceneRows := a.listSceneUnits(work.ID, chapterPtr.ID)
+		if len(sceneRows) > 0 {
+			fullNames := a.charNameMap(work.ID)
+			for k, v := range nameOf {
+				fullNames[k] = v
+			}
+			sceneFacts = scenesToAssemble(sceneRows, fullNames)
 		}
 	}
 	citedIDs := make([]string, 0, len(chars))
@@ -244,6 +255,7 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		CitedChapters: citedChapters,
 		Passages:      passages,
 		Outline:       outlineFact,
+		Scenes:        sceneFacts,
 		Instruction:   req.Instruction,
 		MaxChars:      maxChars,
 		Ledger:        facts,
@@ -513,11 +525,24 @@ func (a *API) AcceptDraft(ctx context.Context, c *app.RequestContext) {
 	}
 	_ = c.BindAndValidate(&req)
 	now := time.Now()
-	if req.Mode == "replace" || strings.TrimSpace(ch.Body) == "" {
+	scenes := a.listSceneUnits(ch.WorkID, ch.ID)
+	if draft.SceneID != "" {
+		var err error
+		scenes, err = applySceneBodyReplace(&ch, scenes, draft.SceneID, draft.Content)
+		if err != nil {
+			httperr.BadRequest(c, "场景草稿写入失败："+err.Error())
+			return
+		}
+		for _, s := range scenes {
+			_ = a.DB.Model(&model.SceneUnit{}).Where("id = ?", s.ID).
+				Updates(map[string]any{"body_start": s.BodyStart, "body_end": s.BodyEnd, "updated_at": now}).Error
+		}
+	} else if req.Mode == "replace" || strings.TrimSpace(ch.Body) == "" {
 		ch.Body = draft.Content
 	} else {
 		ch.Body = strings.TrimRight(ch.Body, "\n") + "\n\n" + draft.Content
 	}
+	ch.ScenesFingerprint = scenesFingerprint(scenes)
 	ch.UpdatedAt = now
 	draft.Status = "accepted"
 	if err := a.DB.Save(&ch).Error; err != nil {
@@ -526,7 +551,7 @@ func (a *API) AcceptDraft(ctx context.Context, c *app.RequestContext) {
 	}
 	_ = a.DB.Save(&draft).Error
 	a.harvestFromChapter(ch, "generate")
-	c.JSON(consts.StatusOK, map[string]any{"chapter": ch, "draft": draft})
+	c.JSON(consts.StatusOK, map[string]any{"chapter": ch, "draft": draft, "scenesFingerprint": ch.ScenesFingerprint})
 }
 
 func writeSSE(s *sse.Stream, event string, v any) error {

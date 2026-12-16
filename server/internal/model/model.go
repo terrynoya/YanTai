@@ -37,19 +37,20 @@ type Page struct {
 }
 
 type Chapter struct {
-	ID          string     `gorm:"primaryKey;size:36" json:"id"`
-	WorkID      string     `gorm:"size:36;index;not null" json:"workId"`
-	Idx         int        `gorm:"not null" json:"idx"`
-	Title       string     `gorm:"size:200;not null" json:"title"`
-	Status      string     `gorm:"size:32;not null" json:"status"`
-	Body        string     `gorm:"type:text" json:"body"`
-	Source      string     `gorm:"size:32" json:"source"`
-	NeedsSplit  bool       `json:"needsSplit"`
-	Summary     string     `gorm:"type:text" json:"summary"`
-	Postprocess string     `gorm:"size:32" json:"postprocess"`
-	ConfirmedAt *time.Time `json:"confirmedAt,omitempty"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
+	ID                string     `gorm:"primaryKey;size:36" json:"id"`
+	WorkID            string     `gorm:"size:36;index;not null" json:"workId"`
+	Idx               int        `gorm:"not null" json:"idx"`
+	Title             string     `gorm:"size:200;not null" json:"title"`
+	Status            string     `gorm:"size:32;not null" json:"status"`
+	Body              string     `gorm:"type:text" json:"body"`
+	Source            string     `gorm:"size:32" json:"source"`
+	NeedsSplit        bool       `json:"needsSplit"`
+	Summary           string     `gorm:"type:text" json:"summary"`
+	Postprocess       string     `gorm:"size:32" json:"postprocess"`
+	ScenesFingerprint string     `gorm:"size:128" json:"scenesFingerprint"` // 上次写入正文时的场景链指纹；空=未按场景锚定
+	ConfirmedAt       *time.Time `json:"confirmedAt,omitempty"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
 }
 
 type Character struct {
@@ -184,7 +185,8 @@ type ChapterOutline struct {
 	ChapterID     string    `gorm:"size:36;index" json:"chapterId"`
 	Idx           int       `gorm:"not null;index" json:"idx"`
 	Title         string    `gorm:"size:200" json:"title"`
-	Beat          string    `gorm:"type:text" json:"beat"`
+	Beat          string    `gorm:"type:text" json:"beat"`       // 兼容摘要：条目用「 → 」拼接
+	BeatsJSON     string    `gorm:"type:text" json:"beatsJson"` // 钩子条目 []string
 	Theme         string    `gorm:"type:text" json:"theme"`
 	Synopsis      string    `gorm:"type:text" json:"synopsis"`
 	CastJSON      string    `gorm:"type:text" json:"castJson"`
@@ -193,6 +195,28 @@ type ChapterOutline struct {
 	Forbid        string    `gorm:"type:text" json:"forbid"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+// SceneUnit 章内场景单元（L3）：有序主轴 = 正文生成顺序；与章纲/正文解耦。
+// Summary 为主控文槽；改场景不自动改正文。
+type SceneUnit struct {
+	ID          string    `gorm:"primaryKey;size:36" json:"id"`
+	WorkID      string    `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID   string    `gorm:"size:36;index;not null" json:"chapterId"`
+	Ord         int       `gorm:"not null;index" json:"ord"`
+	Title       string    `gorm:"size:80;not null" json:"title"`
+	Summary     string    `gorm:"type:text" json:"summary"`
+	Beat        string    `gorm:"size:200" json:"beat"`
+	Tension     int       `json:"tension"` // 1–5，0 表示未设
+	TagsJSON    string    `gorm:"type:text" json:"tagsJson"`
+	CastJSON    string    `gorm:"type:text" json:"castJson"`
+	PlacesJSON  string    `gorm:"type:text" json:"placesJson"`
+	TargetWords int       `json:"targetWords"` // 0=未设，起草时按章目标均分
+	Status      string    `gorm:"size:32;not null" json:"status"` // draft | ready | locked
+	BodyStart   int       `json:"bodyStart"`                     // 正文 rune 起点；与 BodyEnd 同时 >0 或 End>Start 表示有效
+	BodyEnd     int       `json:"bodyEnd"`                       // 正文 rune 终点（不含）
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 type PendingProposal struct {
@@ -210,6 +234,7 @@ type GenerationDraft struct {
 	ThreadID  string    `gorm:"size:36;index;not null" json:"threadId"`
 	WorkID    string    `gorm:"size:36;index;not null" json:"workId"`
 	ChapterID string    `gorm:"size:36;index" json:"chapterId"`
+	SceneID   string    `gorm:"size:36;index" json:"sceneId"` // 非空=按场草稿，采纳时拼入 bodyRange
 	Content   string    `gorm:"type:text" json:"content"`
 	Status    string    `gorm:"size:32;not null" json:"status"`
 	CreatedAt time.Time `json:"createdAt"`

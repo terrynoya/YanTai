@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, api, type Character } from '../../api'
+import { useAgentStore } from '../../stores/agent'
 import { useCitationStore } from '../../stores/citation'
 import { useWorkStore } from '../../stores/work'
 
@@ -12,6 +13,7 @@ type Outline = {
   idx: number
   title: string
   beat: string
+  beats: string[]
   theme: string
   synopsis: string
   castJson: string
@@ -25,13 +27,39 @@ type Outline = {
   onlyInOutline?: CastHit[]
   onlyInBody?: CastHit[]
   castConflict?: boolean
+  _beatDraft?: string
+}
+
+type SceneUnit = {
+  id: string
+  chapterId: string
+  ord: number
+  title: string
+  summary: string
+  beat: string
+  tension: number
+  tags: string[]
+  castIds: string[]
+  placeNames: string[]
+  castNames?: string[]
+  targetWords: number
+  status: string
+  bodyStart?: number
+  bodyEnd?: number
+  _expanded?: boolean
+  _dirty?: boolean
 }
 
 const work = useWorkStore()
+const agent = useAgentStore()
 const citations = useCitationStore()
 const items = ref<Outline[]>([])
+const scenesByChapter = ref<Record<string, SceneUnit[]>>({})
+const staleByChapter = ref<Record<string, boolean>>({})
+const chapterWordsHint = ref(0)
 const err = ref('')
 const saving = ref('')
+const sceneSaving = ref('')
 const conflict = ref<{
   outline: Outline
   removed: CastHit[]
@@ -46,24 +74,79 @@ const newName = ref('')
 const newRole = ref('')
 const creating = ref(false)
 
+function scenesOf(chapterId: string) {
+  return scenesByChapter.value[chapterId] || []
+}
+
 async function load() {
   if (!work.bundle) return
   err.value = ''
   try {
     const res = await api.get<{ items: Outline[] }>(`/api/v1/works/${work.bundle.id}/outlines`)
-    items.value = (res.items || []).map((o) => ({
-      ...o,
-      beat: o.beat || '',
-      theme: o.theme || '',
-      synopsis: o.synopsis || '',
-      forbid: o.forbid || '',
-      placeNames: o.placeNames || [],
-      bodyCast: o.bodyCast || [],
-      onlyInOutline: o.onlyInOutline || [],
-      onlyInBody: o.onlyInBody || [],
-    }))
+    items.value = (res.items || []).map((o) => {
+      const beats = normalizeBeats(o.beats, o.beat)
+      return {
+        ...o,
+        beat: o.beat || '',
+        beats,
+        theme: o.theme || '',
+        synopsis: o.synopsis || '',
+        forbid: o.forbid || '',
+        placeNames: o.placeNames || [],
+        bodyCast: o.bodyCast || [],
+        onlyInOutline: o.onlyInOutline || [],
+        onlyInBody: o.onlyInBody || [],
+        _beatDraft: '',
+      }
+    })
   } catch (e: any) {
     err.value = e.message || String(e)
+    return
+  }
+  try {
+    const sceneRes = await api.get<{
+      items: SceneUnit[]
+      chapterWords?: number
+      staleByChapter?: Record<string, boolean>
+    }>(`/api/v1/works/${work.bundle.id}/scenes`)
+    chapterWordsHint.value = sceneRes.chapterWords || 0
+    staleByChapter.value = sceneRes.staleByChapter || {}
+    const prevExpand: Record<string, boolean> = {}
+    for (const list of Object.values(scenesByChapter.value)) {
+      for (const s of list) {
+        if (s._expanded) prevExpand[s.id] = true
+      }
+    }
+    const grouped: Record<string, SceneUnit[]> = {}
+    for (const s of sceneRes.items || []) {
+      const row: SceneUnit = {
+        ...s,
+        title: s.title || '',
+        summary: s.summary || '',
+        beat: s.beat || '',
+        tension: s.tension || 0,
+        tags: s.tags || [],
+        castIds: s.castIds || [],
+        placeNames: s.placeNames || [],
+        targetWords: s.targetWords || 0,
+        status: s.status || 'draft',
+        bodyStart: s.bodyStart || 0,
+        bodyEnd: s.bodyEnd || 0,
+        _expanded: !!prevExpand[s.id],
+        _dirty: false,
+      }
+      if (!grouped[s.chapterId]) grouped[s.chapterId] = []
+      grouped[s.chapterId].push(row)
+    }
+    for (const cid of Object.keys(grouped)) {
+      grouped[cid].sort((a, b) => a.ord - b.ord)
+    }
+    scenesByChapter.value = grouped
+  } catch (e: any) {
+    // 章纲仍可用；场景接口未部署时不整页清空
+    err.value = e.message || String(e)
+    scenesByChapter.value = {}
+    staleByChapter.value = {}
   }
 }
 
@@ -99,8 +182,49 @@ function placeNamesOf(o: Outline) {
   return []
 }
 
+function normalizeBeats(beats?: string[], beat?: string) {
+  const fromArr = (beats || []).map((s) => s.trim()).filter(Boolean)
+  if (fromArr.length) return fromArr
+  const raw = (beat || '').trim()
+  if (!raw) return [] as string[]
+  if (raw.includes('\n')) {
+    return raw
+      .split('\n')
+      .map((s) => s.replace(/^\s*(\d+[\.\)、．]|\-\s+|•\s+|\*\s+)\s*/, '').trim())
+      .filter(Boolean)
+  }
+  if (raw.includes(' → ')) {
+    return raw
+      .split(' → ')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  }
+  return [raw]
+}
+
+function addBeatItem(o: Outline) {
+  const text = (o._beatDraft || '').trim()
+  if (!text) return
+  if (!o.beats) o.beats = []
+  o.beats.push(text)
+  o._beatDraft = ''
+  o.beat = o.beats.join(' → ')
+}
+
+function removeBeatItem(o: Outline, index: number) {
+  o.beats.splice(index, 1)
+  o.beat = o.beats.join(' → ')
+}
+
+function onBeatEdit(o: Outline) {
+  o.beats = (o.beats || []).map((s) => s.trim()).filter(Boolean)
+  o.beat = o.beats.join(' → ')
+}
+
 async function save(o: Outline, forceOutlineOnly = false) {
   if (!work.bundle) return
+  if ((o._beatDraft || '').trim()) addBeatItem(o)
+  onBeatEdit(o)
   saving.value = o.id
   err.value = ''
   try {
@@ -109,6 +233,7 @@ async function save(o: Outline, forceOutlineOnly = false) {
       chapterId: o.chapterId,
       idx: o.idx,
       title: o.title,
+      beats: o.beats || [],
       beat: o.beat,
       theme: o.theme,
       synopsis: o.synopsis,
@@ -118,7 +243,14 @@ async function save(o: Outline, forceOutlineOnly = false) {
       forceOutlineOnly,
     })
     const i = items.value.findIndex((x) => x.id === o.id)
-    if (i >= 0) items.value[i] = { ...items.value[i], ...updated }
+    if (i >= 0) {
+      items.value[i] = {
+        ...items.value[i],
+        ...updated,
+        beats: normalizeBeats(updated.beats, updated.beat),
+        _beatDraft: '',
+      }
+    }
     conflict.value = null
   } catch (e: any) {
     if (e instanceof ApiError && e.code === 'OUTLINE_CAST_BODY_CONFLICT') {
@@ -259,6 +391,257 @@ function openCastDesk() {
   work.midView = 'cast'
 }
 
+function summaryHint(s: SceneUnit) {
+  const n = (s.summary || '').trim().length
+  if (n === 0) return '摘要为空'
+  if (n < 40) return `摘要偏稀（${n} 字）`
+  if (n > 200) return `摘要偏长（${n} 字）`
+  return `${n} 字`
+}
+
+async function addScene(o: Outline) {
+  if (!work.bundle || !o.chapterId) return
+  sceneSaving.value = o.chapterId
+  err.value = ''
+  try {
+    const created = await api.post<SceneUnit>(`/api/v1/works/${work.bundle.id}/scenes`, {
+      chapterId: o.chapterId,
+      title: `场景${scenesOf(o.chapterId).length + 1}`,
+      summary: '',
+      status: 'draft',
+      tags: [],
+      castIds: [],
+      placeNames: [],
+    })
+    const list = [...scenesOf(o.chapterId), { ...created, tags: created.tags || [], castIds: created.castIds || [], placeNames: created.placeNames || [], _expanded: true, _dirty: false }]
+    scenesByChapter.value = { ...scenesByChapter.value, [o.chapterId]: list }
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    sceneSaving.value = ''
+  }
+}
+
+async function saveScene(s: SceneUnit) {
+  if (!work.bundle) return
+  sceneSaving.value = s.id
+  err.value = ''
+  try {
+    const updated = await api.post<SceneUnit>(`/api/v1/works/${work.bundle.id}/scenes`, {
+      id: s.id,
+      chapterId: s.chapterId,
+      title: s.title,
+      summary: s.summary,
+      beat: s.beat,
+      tension: s.tension || 0,
+      tags: s.tags || [],
+      castIds: s.castIds || [],
+      placeNames: s.placeNames || [],
+      targetWords: s.targetWords || 0,
+      status: s.status || 'draft',
+      ord: s.ord,
+    })
+    const list = scenesOf(s.chapterId).map((x) =>
+      x.id === s.id
+        ? {
+            ...x,
+            ...updated,
+            tags: updated.tags || [],
+            castIds: updated.castIds || [],
+            placeNames: updated.placeNames || [],
+            _expanded: x._expanded,
+            _dirty: false,
+          }
+        : x,
+    )
+    scenesByChapter.value = { ...scenesByChapter.value, [s.chapterId]: list }
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    sceneSaving.value = ''
+  }
+}
+
+async function removeScene(s: SceneUnit) {
+  if (!work.bundle) return
+  if (s.status === 'locked') {
+    err.value = '场景已锁定，请先解锁再删'
+    return
+  }
+  sceneSaving.value = s.id
+  err.value = ''
+  try {
+    await api.delete(`/api/v1/scenes/${s.id}`)
+    const list = scenesOf(s.chapterId)
+      .filter((x) => x.id !== s.id)
+      .map((x, i) => ({ ...x, ord: i }))
+    scenesByChapter.value = { ...scenesByChapter.value, [s.chapterId]: list }
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    sceneSaving.value = ''
+  }
+}
+
+async function moveScene(s: SceneUnit, dir: -1 | 1) {
+  if (!work.bundle) return
+  const list = [...scenesOf(s.chapterId)]
+  const i = list.findIndex((x) => x.id === s.id)
+  const j = i + dir
+  if (i < 0 || j < 0 || j >= list.length) return
+  const tmp = list[i]
+  list[i] = list[j]
+  list[j] = tmp
+  const ids = list.map((x) => x.id)
+  sceneSaving.value = s.chapterId
+  err.value = ''
+  try {
+    const res = await api.post<{ items: SceneUnit[] }>(`/api/v1/works/${work.bundle.id}/scenes/reorder`, {
+      chapterId: s.chapterId,
+      ids,
+    })
+    const next = (res.items || []).map((row, idx) => {
+      const prev = list.find((x) => x.id === row.id)
+      return {
+        ...row,
+        tags: row.tags || [],
+        castIds: row.castIds || [],
+        placeNames: row.placeNames || [],
+        ord: idx,
+        _expanded: prev?._expanded,
+        _dirty: false,
+      }
+    })
+    scenesByChapter.value = { ...scenesByChapter.value, [s.chapterId]: next }
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    sceneSaving.value = ''
+  }
+}
+
+function markSceneDirty(s: SceneUnit) {
+  s._dirty = true
+}
+
+function askAgentPlanScenes(o: Outline) {
+  const n = scenesOf(o.chapterId).length
+  const tip =
+    n > 0
+      ? `按第${o.idx}章章纲，把场景链重规划为 4～6 场（用 plan_scenes 整表替换）。每场 title 短、summary 写具体事件 80～200 字。`
+      : `按第${o.idx}章章纲，用 plan_scenes 拆成 4～6 场场景链。每场 title 短、summary 写具体事件 80～200 字。`
+  if (o.chapterId) {
+    work.chapterId = o.chapterId
+    citations.upsert({
+      id: `chapter:${o.chapterId}`,
+      kind: 'chapter',
+      label: `第${o.idx}章·${o.title || '本章'}`,
+    })
+  }
+  agent.prefillInstruction(tip)
+}
+
+function draftChapter(o: Outline) {
+  if (!o.chapterId) {
+    err.value = '本章尚未绑定正文，请先在左栏选中或新建章节'
+    return
+  }
+  if (agent.running) {
+    err.value = 'Agent 正在执行，请稍后再起草'
+    return
+  }
+  if (o.chapterStatus === 'confirmed') {
+    err.value = '本章已确认。请先在正文页「重开修改」再起草。'
+    return
+  }
+  work.chapterId = o.chapterId
+  work.midView = 'write'
+  for (const id of castIdsOf(o)) {
+    const ch = work.characters.find((x) => x.id === id)
+    if (ch) citations.upsert({ id: `char:${ch.id}`, kind: 'character', label: ch.name })
+  }
+  citations.upsert({
+    id: `chapter:${o.chapterId}`,
+    kind: 'chapter',
+    label: `第${o.idx}章·${o.title || '本章'}`,
+  })
+  const n = scenesOf(o.chapterId).length
+  const tip =
+    n > 0
+      ? `按第${o.idx}章章纲与场景链（${n} 场）起草正文，必须调用 draft_chapter_body；情节按场景顺序展开。`
+      : `按第${o.idx}章章纲起草正文，必须调用 draft_chapter_body。（尚无场景链，控文偏弱；可先拆场再写）`
+  agent.requestDraft(tip)
+}
+
+async function allocateWords(o: Outline, mode: 'tension' | 'equal' = 'tension') {
+  if (!work.bundle || !o.chapterId) return
+  sceneSaving.value = o.chapterId
+  err.value = ''
+  try {
+    const res = await api.post<{ items: SceneUnit[]; chapterWords: number }>(
+      `/api/v1/works/${work.bundle.id}/scenes/allocate`,
+      { chapterId: o.chapterId, mode },
+    )
+    chapterWordsHint.value = res.chapterWords || chapterWordsHint.value
+    const list = (res.items || []).map((row) => {
+      const prev = scenesOf(o.chapterId).find((x) => x.id === row.id)
+      return {
+        ...row,
+        tags: row.tags || [],
+        castIds: row.castIds || [],
+        placeNames: row.placeNames || [],
+        _expanded: prev?._expanded,
+        _dirty: false,
+      }
+    })
+    scenesByChapter.value = { ...scenesByChapter.value, [o.chapterId]: list }
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    sceneSaving.value = ''
+  }
+}
+
+async function ackStale(o: Outline) {
+  if (!work.bundle || !o.chapterId) return
+  try {
+    await api.post(`/api/v1/works/${work.bundle.id}/scenes/ack-stale`, { chapterId: o.chapterId })
+    staleByChapter.value = { ...staleByChapter.value, [o.chapterId]: false }
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  }
+}
+
+function draftOneScene(o: Outline, s: SceneUnit) {
+  if (!o.chapterId || agent.running || o.chapterStatus === 'confirmed') return
+  work.chapterId = o.chapterId
+  work.midView = 'write'
+  citations.upsert({
+    id: `chapter:${o.chapterId}`,
+    kind: 'chapter',
+    label: `第${o.idx}章·${o.title || '本章'}`,
+  })
+  agent.requestDraft(
+    `只重写第${o.idx}章场景「${s.title}」（sceneId=${s.id}），必须调用 draft_scene_body；目标约 ${s.targetWords || 800} 字。`,
+  )
+}
+
+function enrichOneScene(o: Outline, s: SceneUnit) {
+  if (!o.chapterId || agent.running) return
+  work.chapterId = o.chapterId
+  agent.requestDraft(
+    `用 enrich_scene 丰富第${o.idx}章场景「${s.title}」（sceneId=${s.id}）：摘要写具体事件 120–200 字，并补节拍与标签。不要写正文。`,
+  )
+}
+
+function bridgeAfter(o: Outline, s: SceneUnit) {
+  if (!o.chapterId || agent.running) return
+  work.chapterId = o.chapterId
+  agent.requestDraft(
+    `在第${o.idx}章场景「${s.title}」之后插入过渡场，调用 bridge_scenes，afterSceneId=${s.id}。`,
+  )
+}
+
 const addTarget = computed(() => items.value.find((x) => x.id === addForId.value) || null)
 
 function openAdd(o: Outline) {
@@ -287,13 +670,20 @@ onUnmounted(() => window.removeEventListener('keydown', onAddKey))
 watch(() => work.bundle?.id, load)
 watch(() => work.bundle?.chapters?.length, load)
 watch(() => work.bundle?.appearances?.length, load)
+watch(() => agent.contentRev, load)
+watch(
+  () => work.midView,
+  (v) => {
+    if (v === 'structure') void load()
+  },
+)
 </script>
 
 <template>
   <div class="structure">
     <p v-if="err" class="err">{{ err }}</p>
     <p class="hint" style="padding: 8px 12px">
-      章纲是完整提纲：一句话钩子 + 主题 + 分场流程/写作思路，不看正文也应能看懂本章。出场用标签 × / +；改完点「保存章纲」。
+      章纲管本章总览；下方<strong>场景链</strong>是中间层（少字控多字）。起草正文会注入有序场景表。改场景不改正文。
       <a href="#" @click.prevent="openCastDesk">打开角色台</a>
     </p>
 
@@ -323,8 +713,33 @@ watch(() => work.bundle?.appearances?.length, load)
           <a href="#" @click.prevent="openWrite(o)">打开正文</a>
         </small>
       </div>
-      <div class="hint" style="margin-top: 4px">一句话钩子</div>
-      <textarea v-model="o.beat" rows="2" placeholder="例如：码头摊牌，文件袋仍未拆开" />
+      <div class="hint" style="margin-top: 4px">钩子条目（按故事顺序）</div>
+      <div class="beat-list">
+        <div v-for="(b, bi) in o.beats" :key="o.id + '-b-' + bi" class="beat-row">
+          <span class="beat-idx">{{ bi + 1 }}</span>
+          <input v-model="o.beats[bi]" placeholder="本条钩子" @change="onBeatEdit(o)" />
+          <button
+            type="button"
+            class="cast-x"
+            :aria-label="'删除钩子 ' + (bi + 1)"
+            @click="removeBeatItem(o, bi)"
+          >
+            ×
+          </button>
+        </div>
+        <div class="beat-row beat-add-row">
+          <span class="beat-idx">+</span>
+          <input
+            v-model="o._beatDraft"
+            placeholder="输入新钩子后回车或点添加"
+            @keydown.enter.prevent="addBeatItem(o)"
+          />
+          <button type="button" class="ghost appear-chip" :disabled="!(o._beatDraft || '').trim()" @click="addBeatItem(o)">
+            添加
+          </button>
+        </div>
+        <p v-if="!o.beats?.length" class="hint" style="margin: 4px 0 0">还没有钩子。在下方输入后添加，例如：码头摊牌，文件袋仍未拆开</p>
+      </div>
       <div class="hint" style="margin-top: 8px">本章主题</div>
       <input v-model="o.theme" placeholder="可选：本章要立住的情绪、命题或信息差" />
       <div class="hint" style="margin-top: 8px">完整提纲（流程 / 分场 / 写作思路）</div>
@@ -392,9 +807,184 @@ watch(() => work.bundle?.appearances?.length, load)
         @input="o.placeNames = ($event.target as HTMLInputElement).value.split(/[,，、]/).map(s => s.trim()).filter(Boolean)"
       />
       <input v-model="o.forbid" placeholder="禁写项，例如：不可死人、不可公开身份" />
-      <div class="form-row" style="margin-top: 8px">
+      <div class="form-row" style="margin-top: 8px; flex-wrap: wrap; gap: 8px">
         <button type="button" :disabled="saving === o.id" @click="save(o)">保存章纲</button>
+        <button
+          type="button"
+          :disabled="!o.chapterId || agent.running || o.chapterStatus === 'confirmed'"
+          title="按章纲与场景链起草正文草稿（待采纳）"
+          @click="draftChapter(o)"
+        >
+          {{ agent.running ? '起草中…' : '起草正文' }}
+        </button>
         <button class="ghost" type="button" @click="citeCast(o)">计划出场进引用篮</button>
+      </div>
+
+      <div class="scene-chain">
+        <div
+          v-if="o.chapterId && staleByChapter[o.chapterId]"
+          class="scene-stale"
+          role="status"
+        >
+          <strong>场景链已更新</strong>
+          <span>正文仍是旧结构，不会自动改稿。</span>
+          <button type="button" class="ghost" :disabled="agent.running" @click="draftChapter(o)">整章重起草</button>
+          <button type="button" class="ghost" @click="ackStale(o)">忽略</button>
+        </div>
+        <div class="scene-chain-head">
+          <strong>场景链</strong>
+          <small v-if="scenesOf(o.chapterId).length">
+            {{ scenesOf(o.chapterId).length }} 场 · 顺序=正文序
+            <template v-if="chapterWordsHint"> · 章约 {{ chapterWordsHint }} 字</template>
+          </small>
+          <small v-else class="warn-hint">尚未拆场，起草控文偏弱</small>
+          <span style="flex: 1" />
+          <button
+            class="ghost"
+            type="button"
+            :disabled="!o.chapterId || !scenesOf(o.chapterId).length || sceneSaving === o.chapterId"
+            title="按张力加权分配各场目标字数"
+            @click="allocateWords(o, 'tension')"
+          >
+            分配字数
+          </button>
+          <button
+            class="ghost"
+            type="button"
+            :disabled="!o.chapterId || sceneSaving === o.chapterId"
+            @click="askAgentPlanScenes(o)"
+          >
+            Agent 拆场
+          </button>
+          <button
+            class="ghost"
+            type="button"
+            :disabled="!o.chapterId || sceneSaving === o.chapterId"
+            @click="addScene(o)"
+          >
+            + 场景
+          </button>
+        </div>
+        <div
+          v-for="(s, si) in scenesOf(o.chapterId)"
+          :key="s.id"
+          class="scene-row"
+          :class="{ locked: s.status === 'locked', thin: (s.summary || '').trim().length > 0 && (s.summary || '').trim().length < 40 }"
+        >
+          <div class="scene-row-head">
+            <span class="beat-idx">{{ si + 1 }}</span>
+            <input
+              v-model="s.title"
+              class="scene-title"
+              placeholder="场景短名"
+              :disabled="s.status === 'locked'"
+              @input="markSceneDirty(s)"
+            />
+            <button class="ghost" type="button" title="上移" :disabled="si === 0" @click="moveScene(s, -1)">↑</button>
+            <button
+              class="ghost"
+              type="button"
+              title="下移"
+              :disabled="si >= scenesOf(o.chapterId).length - 1"
+              @click="moveScene(s, 1)"
+            >
+              ↓
+            </button>
+            <button class="ghost" type="button" @click="s._expanded = !s._expanded">
+              {{ s._expanded ? '收起' : '展开' }}
+            </button>
+            <button
+              type="button"
+              class="cast-x"
+              :disabled="sceneSaving === s.id || s.status === 'locked'"
+              :aria-label="'删除场景 ' + (si + 1)"
+              @click="removeScene(s)"
+            >
+              ×
+            </button>
+          </div>
+          <template v-if="s._expanded">
+            <textarea
+              v-model="s.summary"
+              rows="3"
+              placeholder="本场发生什么（建议 80–200 字，越具体正文越准）"
+              :disabled="s.status === 'locked'"
+              @input="markSceneDirty(s)"
+            />
+            <div class="scene-meta">
+              <input
+                v-model="s.beat"
+                placeholder="节拍，如：冲突升级"
+                :disabled="s.status === 'locked'"
+                @input="markSceneDirty(s)"
+              />
+              <label class="scene-tension">
+                张力
+                <select v-model.number="s.tension" :disabled="s.status === 'locked'" @change="markSceneDirty(s)">
+                  <option :value="0">—</option>
+                  <option :value="1">1</option>
+                  <option :value="2">2</option>
+                  <option :value="3">3</option>
+                  <option :value="4">4</option>
+                  <option :value="5">5</option>
+                </select>
+              </label>
+              <label class="scene-words">
+                目标字数
+                <input
+                  v-model.number="s.targetWords"
+                  type="number"
+                  min="0"
+                  step="100"
+                  style="width: 72px"
+                  :disabled="s.status === 'locked'"
+                  @input="markSceneDirty(s)"
+                />
+              </label>
+              <label class="scene-status">
+                <select v-model="s.status" @change="markSceneDirty(s)">
+                  <option value="draft">草稿</option>
+                  <option value="ready">就绪</option>
+                  <option value="locked">锁定</option>
+                </select>
+              </label>
+              <span class="hint">{{ summaryHint(s) }}</span>
+            </div>
+            <div class="form-row" style="margin-top: 6px; flex-wrap: wrap; gap: 6px">
+              <button type="button" :disabled="sceneSaving === s.id || !s._dirty" @click="saveScene(s)">
+                保存场景
+              </button>
+              <button
+                class="ghost"
+                type="button"
+                :disabled="agent.running || s.status === 'locked'"
+                @click="enrichOneScene(o, s)"
+              >
+                丰富
+              </button>
+              <button
+                class="ghost"
+                type="button"
+                :disabled="agent.running || o.chapterStatus === 'confirmed'"
+                @click="draftOneScene(o, s)"
+              >
+                起草本场
+              </button>
+              <button
+                class="ghost"
+                type="button"
+                :disabled="agent.running"
+                title="在本场之后插入过渡场景"
+                @click="bridgeAfter(o, s)"
+              >
+                后插过渡
+              </button>
+            </div>
+          </template>
+          <p v-else class="scene-preview hint">
+            {{ (s.summary || '').trim() ? (s.summary.length > 80 ? s.summary.slice(0, 80) + '…' : s.summary) : '（无摘要）' }}
+          </p>
+        </div>
       </div>
     </div>
     <p v-if="!items.length" class="hint" style="padding: 12px">还没有章节。先在左栏新建或导入一章。</p>

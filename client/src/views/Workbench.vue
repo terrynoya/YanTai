@@ -13,6 +13,7 @@ import Timeline from '../components/timeline/Timeline.vue'
 import { usePaneWidths } from '../composables/usePaneWidths'
 import { rememberWork } from '../lastWork'
 import { acquireLease, startLeaseHeartbeat, stopLeaseHeartbeat } from '../session'
+import { useAgentStore } from '../stores/agent'
 import { useCitationStore } from '../stores/citation'
 import { useWorkStore } from '../stores/work'
 
@@ -21,6 +22,7 @@ const route = useRoute()
 const router = useRouter()
 const work = useWorkStore()
 const citations = useCitationStore()
+const agent = useAgentStore()
 const { widths: paneWidths, dragging: paneDragging, startDrag: startPaneDrag } = usePaneWidths()
 const workbenchStyle = computed(() => ({
   gridTemplateColumns: `${paneWidths.value.left}px minmax(0, 1fr) ${paneWidths.value.right}px`,
@@ -240,6 +242,30 @@ function showCanvas() {
 
 function showWrite() {
   work.midView = 'write'
+}
+
+function draftCurrentChapter() {
+  const ch = work.chapter
+  if (!ch) {
+    err.value = '请先选择一章'
+    return
+  }
+  if (ch.status === 'confirmed') {
+    err.value = '本章已确认。请先「重开修改」再起草。'
+    return
+  }
+  if (agent.running) return
+  citations.upsert({
+    id: `chapter:${ch.id}`,
+    kind: 'chapter',
+    label: `第${ch.idx}章·${ch.title}`,
+    preview: (ch.summary || ch.body || '').replace(/\s+/g, ' ').slice(0, 120),
+  })
+  const hasBody = !!(ch.body || '').trim()
+  const tip = hasBody
+    ? `按第${ch.idx}章章纲与场景链续写/扩写正文，必须调用 draft_chapter_body；尊重已有正文，按场景顺序推进。`
+    : `按第${ch.idx}章章纲与场景链起草正文，必须调用 draft_chapter_body；情节按场景顺序展开。`
+  agent.requestDraft(tip)
 }
 
 function showTimeline() {
@@ -666,12 +692,21 @@ async function loadOverview() {
         <span class="hint" v-if="work.midView === 'canvas'">空格/中键平移 · 左键拖出选框 · 滚轮缩放</span>
         <span class="hint" v-else-if="work.midView === 'setup'">类型 / 章数 / 总字数 → 每章建议字数 · Agent 默认挂钩</span>
         <span class="hint" v-else-if="work.midView === 'cast'">添加 / 钉死 / 出场跳转 · 不必滚左栏</span>
-        <span class="hint" v-else-if="work.midView === 'structure'">完整提纲 + 出场 · 与正文解耦</span>
+        <span class="hint" v-else-if="work.midView === 'structure'">章纲 + 场景链 · 少字控多字</span>
         <span class="hint" v-else-if="work.midView === 'timeline'">人 / 地 / 事三泳道 · 点格子跳正文</span>
         <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
         <span style="flex: 1" />
         <template v-if="work.midView === 'write'">
           <span v-if="locked" class="badge">已确认</span>
+          <button
+            v-if="!locked && work.chapter"
+            type="button"
+            :disabled="agent.running"
+            title="按章纲与场景链起草正文草稿（待采纳）"
+            @click="draftCurrentChapter"
+          >
+            {{ agent.running ? '起草中…' : '起草' }}
+          </button>
           <button v-if="!locked" class="ghost" type="button" @click="confirmChapter">本章确认</button>
           <button v-else class="ghost" type="button" @click="reopenChapter">重开修改</button>
           <button class="ghost" type="button" @click="toggleDiff">{{ showDiff ? '关对比' : '版本对比' }}</button>

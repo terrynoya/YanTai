@@ -679,6 +679,126 @@ a { color: var(--seal); text-decoration: none; }
   gap: 8px 12px;
   margin: 6px 0 8px;
 }
+.scene-stale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid #c9a06a;
+  border-radius: 6px;
+  background: #fbf3e6;
+  font-size: 13px;
+  font-family: sans-serif;
+}
+.scene-stale strong {
+  color: #8a5a2b;
+}
+.scene-words {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-family: sans-serif;
+  color: var(--muted, #666);
+}
+.scene-words input {
+  margin-top: 0 !important;
+}
+.scene-chain {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.scene-chain-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-family: sans-serif;
+  font-size: 13px;
+}
+.scene-chain-head .warn-hint {
+  color: #a65b3a;
+}
+.scene-row {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background: #f7f1e8;
+}
+.scene-row.thin {
+  border-color: #c9a06a;
+}
+.scene-row.locked {
+  opacity: 0.85;
+  background: #efe8df;
+}
+.scene-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.scene-title {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0 !important;
+  font-weight: 600;
+}
+.scene-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+.scene-meta input {
+  flex: 1;
+  min-width: 120px;
+  margin-top: 0 !important;
+}
+.scene-tension,
+.scene-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-family: sans-serif;
+  color: var(--muted, #666);
+}
+.scene-preview {
+  margin: 4px 0 0;
+  line-height: 1.4;
+}
+.beat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.beat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.beat-row input {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+}
+.beat-idx {
+  flex: 0 0 22px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  font-family: sans-serif;
+}
+.beat-add-row .appear-chip {
+  flex-shrink: 0;
+}
 .cast-tag-row {
   display: flex;
   flex-wrap: wrap;

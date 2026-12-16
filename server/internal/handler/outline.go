@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,8 +15,11 @@ import (
 	"noveleditor/server/internal/model"
 )
 
+var beatNumPrefix = regexp.MustCompile(`^(?:\d+[\.\)、．]|\-\s+|•\s+|\*\s+)\s*`)
+
 type outlineView struct {
 	model.ChapterOutline
+	Beats         []string  `json:"beats"`
 	CastNames     []string  `json:"castNames"`
 	PlaceNames    []string  `json:"placeNames"`
 	ChapterStatus string    `json:"chapterStatus"`
@@ -81,6 +85,7 @@ func (a *API) UpsertOutline(ctx context.Context, c *app.RequestContext) {
 		Idx              int      `json:"idx"`
 		Title            string   `json:"title"`
 		Beat             string   `json:"beat"`
+		Beats            []string `json:"beats"`
 		Theme            string   `json:"theme"`
 		Synopsis         string   `json:"synopsis"`
 		CastIDs          []string `json:"castIds"`
@@ -166,13 +171,14 @@ func (a *API) UpsertOutline(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 
-	row.Beat = strings.TrimSpace(req.Beat)
+	applyOutlineBeats(&row, req.Beats, req.Beat)
 	row.Theme = strings.TrimSpace(req.Theme)
 	row.Synopsis = strings.TrimSpace(req.Synopsis)
 	row.Forbid = strings.TrimSpace(req.Forbid)
 	row.CastJSON = encodeStringSlice(req.CastIDs)
 	row.PlacesJSON = encodeStringSlice(req.PlaceNames)
 	row.ThreadIDsJSON = encodeStringSlice(req.ThreadIDs)
+	coalesceOutlineNarrative(&row)
 	row.UpdatedAt = now
 	if err := a.DB.Save(&row).Error; err != nil {
 		httperr.Internal(c, "保存章纲失败")
@@ -278,7 +284,14 @@ func (a *API) viewOutlines(workID string, list []model.ChapterOutline) []outline
 	}
 	out := make([]outlineView, 0, len(list))
 	for _, o := range list {
-		v := outlineView{ChapterOutline: o}
+		beforeSyn := o.Synopsis
+		beforeBeats := o.BeatsJSON
+		coalesceOutlineNarrative(&o)
+		if o.Synopsis != beforeSyn || o.BeatsJSON != beforeBeats {
+			o.UpdatedAt = time.Now()
+			_ = a.DB.Save(&o).Error
+		}
+		v := outlineView{ChapterOutline: o, Beats: outlineBeatsOf(o)}
 		planIDs := decodeStringSlice(o.CastJSON)
 		planSet := map[string]bool{}
 		for _, id := range planIDs {
@@ -316,6 +329,156 @@ func (a *API) viewOutlines(workID string, list []model.ChapterOutline) []outline
 		out = append(out, v)
 	}
 	return out
+}
+
+// applyOutlineBeats 写入条目列表；beats 优先，否则用 beat 文本拆分兼容旧数据。
+func applyOutlineBeats(row *model.ChapterOutline, beats []string, beatFallback string) {
+	clean := expandBeatItems(beats)
+	if len(clean) == 0 {
+		clean = splitBeatText(beatFallback)
+	}
+	row.BeatsJSON = encodeStringSlice(clean)
+	row.Beat = strings.Join(clean, " → ")
+}
+
+func outlineBeatsOf(o model.ChapterOutline) []string {
+	if items := expandBeatItems(decodeStringSlice(o.BeatsJSON)); len(items) > 0 {
+		return items
+	}
+	return splitBeatText(o.Beat)
+}
+
+// coalesceOutlineNarrative 纠正「提纲塞进 hooks / 字面 \\n」：补 synopsis，并拆成多条短钩子。
+func coalesceOutlineNarrative(row *model.ChapterOutline) {
+	rawBeats := expandBeatItems(decodeStringSlice(row.BeatsJSON))
+	if len(rawBeats) == 0 {
+		rawBeats = splitBeatText(row.Beat)
+	}
+	syn := strings.TrimSpace(unescapeOutlineNewlines(row.Synopsis))
+	material := syn
+	if material == "" {
+		parts := make([]string, 0, len(rawBeats))
+		for _, b := range rawBeats {
+			if t := strings.TrimSpace(unescapeOutlineNewlines(b)); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		material = strings.Join(parts, "\n")
+	}
+	if material == "" {
+		material = strings.TrimSpace(unescapeOutlineNewlines(row.Beat))
+	}
+	// 未单独写 synopsis 时，用钩子/beat 长文回填完整提纲
+	if syn == "" && (len([]rune(material)) >= 40 || len(rawBeats) >= 2) {
+		row.Synopsis = material
+	}
+	beats := rawBeats
+	if len(beats) == 0 && material != "" {
+		beats = splitBeatText(material)
+	}
+	hooks := make([]string, 0, len(beats))
+	for _, b := range beats {
+		hooks = append(hooks, shortHookLine(b))
+	}
+	hooks = normalizeBeatItems(hooks)
+	if len(hooks) == 0 {
+		return
+	}
+	row.BeatsJSON = encodeStringSlice(hooks)
+	row.Beat = strings.Join(hooks, " → ")
+}
+
+func shortHookLine(s string) string {
+	s = strings.TrimSpace(unescapeOutlineNewlines(s))
+	s = beatNumPrefix.ReplaceAllString(s, "")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// 取首句或截断，避免钩子条目变成整段提纲
+	for _, sep := range []string{"。", "；", ";", "\n"} {
+		if i := strings.Index(s, sep); i > 0 && i <= 60 {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	rs := []rune(s)
+	if len(rs) > 48 {
+		return string(rs[:48]) + "…"
+	}
+	return s
+}
+
+func unescapeOutlineNewlines(s string) string {
+	if s == "" {
+		return s
+	}
+	// 模型常把换行写成字面 \n
+	s = strings.ReplaceAll(s, "\\r\\n", "\n")
+	s = strings.ReplaceAll(s, "\\n", "\n")
+	s = strings.ReplaceAll(s, "\\r", "\n")
+	return s
+}
+
+func expandBeatItems(items []string) []string {
+	var out []string
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		s = unescapeOutlineNewlines(s)
+		if strings.Contains(s, "\n") || strings.Contains(s, " → ") || beatNumPrefix.MatchString(s) {
+			out = append(out, splitBeatText(s)...)
+			continue
+		}
+		out = append(out, s)
+	}
+	return normalizeBeatItems(out)
+}
+
+func normalizeBeatItems(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func splitBeatText(raw string) []string {
+	raw = strings.TrimSpace(unescapeOutlineNewlines(raw))
+	if raw == "" {
+		return nil
+	}
+	if strings.HasPrefix(raw, "[") {
+		if items := decodeStringSlice(raw); len(items) > 0 {
+			return expandBeatItems(items)
+		}
+	}
+	var parts []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(beatNumPrefix.ReplaceAllString(strings.TrimSpace(line), ""))
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, " → ") {
+			for _, p := range strings.Split(line, " → ") {
+				p = strings.TrimSpace(p)
+				if p != "" {
+					parts = append(parts, p)
+				}
+			}
+			continue
+		}
+		parts = append(parts, line)
+	}
+	if len(parts) == 0 && raw != "" {
+		return []string{raw}
+	}
+	return parts
 }
 
 func encodeStringSlice(ids []string) string {

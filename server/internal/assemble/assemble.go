@@ -21,21 +21,39 @@ type Input struct {
 	Events        []model.Event
 	CitedChapters []model.Chapter
 	Passages      []Passage
-	Outline       *Outline
-	Instruction   string
-	MaxChars      int
-	Ledger        []Fact
-	Threads       []Thread
-	CheckOnly     bool
+	Outline      *Outline
+	Scenes       []Scene
+	FocusSceneID string // 非空=只写该场
+	Instruction  string
+	MaxChars     int
+	Ledger       []Fact
+	Threads      []Thread
+	CheckOnly    bool
 }
 
 type Outline struct {
 	Beat     string
+	Beats    []string
 	Theme    string
 	Synopsis string
 	Cast     []string
 	Places   []string
 	Forbid   string
+}
+
+// Scene 章内场景单元（注入起草；顺序 = 正文叙事序）。
+type Scene struct {
+	ID          string
+	Ord         int
+	Title       string
+	Summary     string
+	Beat        string
+	Tension     int
+	Tags        []string
+	Cast        []string
+	Places      []string
+	TargetWords int
+	Status      string
 }
 
 type Fact struct {
@@ -96,7 +114,9 @@ func MaterialBrief(in Input) string {
 	}
 	if in.Outline != nil && outlineHasContent(in.Outline) {
 		u.WriteString("【章纲】")
-		if strings.TrimSpace(in.Outline.Beat) != "" {
+		if len(in.Outline.Beats) > 0 {
+			u.WriteString(" 钩子：" + strings.Join(in.Outline.Beats, " → "))
+		} else if strings.TrimSpace(in.Outline.Beat) != "" {
 			u.WriteString(" 节拍：" + in.Outline.Beat)
 		}
 		if strings.TrimSpace(in.Outline.Theme) != "" {
@@ -113,6 +133,13 @@ func MaterialBrief(in Input) string {
 		}
 		if strings.TrimSpace(in.Outline.Forbid) != "" {
 			u.WriteString(" 禁写：" + in.Outline.Forbid)
+		}
+		u.WriteString("\n")
+	}
+	if len(in.Scenes) > 0 {
+		u.WriteString(fmt.Sprintf("【场景链】%d 场（按序）", len(in.Scenes)))
+		for _, sc := range in.Scenes {
+			u.WriteString(fmt.Sprintf(" · %d.%s", sc.Ord+1, sc.Title))
 		}
 		u.WriteString("\n")
 	}
@@ -171,6 +198,12 @@ func Messages(in Input) []llm.Message {
 		b.WriteString("你是长篇一致性检查助手。只分析、不写正文、不改设定。\n")
 		b.WriteString("对照钉死设定、章纲、线索任务与已入账事实，列出可能矛盾；每条用短句说明，并标注依据（设定/第几章/线索）。\n")
 		b.WriteString("若无明显问题，明确写「未发现硬性矛盾」。不要扩写情节。\n")
+	} else if focus := focusScene(in); focus != nil {
+		b.WriteString("你是长篇网文的写作助手。本次只写【一个场景】的正文片段，不要写其他场。\n")
+		b.WriteString("禁止发明未给出的人物姓名、未给出的关系反转、以及未授权的死亡。\n")
+		b.WriteString("不要把设定条目原样贴进正文。不要写未来章剧情或下一场预告长段。\n")
+		b.WriteString("冻结项必须遵守。情节须服务本场摘要与章纲禁写项。\n")
+		b.WriteString(fmt.Sprintf("本场目标约 %d 字。\n", maxChars))
 	} else {
 		b.WriteString("你是长篇网文的写作助手，只根据给定设定与本章任务写正文。\n")
 		b.WriteString("禁止发明未给出的人物姓名、未给出的关系反转、以及未授权的死亡。\n")
@@ -178,6 +211,8 @@ func Messages(in Input) []llm.Message {
 		b.WriteString("冻结项必须遵守，不得改名、改死、改核心设定。未校对角色不得当成已钉死事实。\n")
 		b.WriteString("上一章窗口若给出，只来自确认稿；不得使用未提供的后续章节。\n")
 		b.WriteString("若给出本章章纲，情节须服务章纲节拍与禁写项；不得无视计划出场名单擅自换主角。\n")
+		b.WriteString("若给出【本章场景链】，须按场序推进情节；每场篇幅大致符合该场目标字数；不得合并打乱场序或跳过关键场。\n")
+		b.WriteString("无场景链时仍可写，但控文较弱——优先服务章纲提纲。\n")
 		b.WriteString(fmt.Sprintf("本次最多约 %d 字。\n", maxChars))
 	}
 	sys := b.String()
@@ -212,7 +247,12 @@ func Messages(in Input) []llm.Message {
 	}
 	if in.Outline != nil && outlineHasContent(in.Outline) {
 		u.WriteString("\n【本章章纲 · 作者意图】\n")
-		if strings.TrimSpace(in.Outline.Beat) != "" {
+		if len(in.Outline.Beats) > 0 {
+			u.WriteString("钩子条目：\n")
+			for i, b := range in.Outline.Beats {
+				u.WriteString(fmt.Sprintf("%d. %s\n", i+1, b))
+			}
+		} else if strings.TrimSpace(in.Outline.Beat) != "" {
 			u.WriteString("节拍：" + in.Outline.Beat + "\n")
 		}
 		if strings.TrimSpace(in.Outline.Theme) != "" {
@@ -230,6 +270,71 @@ func Messages(in Input) []llm.Message {
 		if strings.TrimSpace(in.Outline.Forbid) != "" {
 			u.WriteString("禁写：" + in.Outline.Forbid + "\n")
 		}
+	}
+	if focus := focusScene(in); focus != nil {
+		u.WriteString("\n【本场任务 · 只写这一场】\n")
+		u.WriteString(fmt.Sprintf("场序 %d · 《%s》", focus.Ord+1, focus.Title))
+		if focus.TargetWords > 0 {
+			u.WriteString(fmt.Sprintf("（约 %d 字）", focus.TargetWords))
+		}
+		if focus.Tension > 0 {
+			u.WriteString(fmt.Sprintf(" 张力%d", focus.Tension))
+		}
+		u.WriteString("\n")
+		if focus.Beat != "" {
+			u.WriteString("节拍：" + focus.Beat + "\n")
+		}
+		if strings.TrimSpace(focus.Summary) != "" {
+			u.WriteString("摘要：\n" + clip(focus.Summary, 800) + "\n")
+		}
+		if len(focus.Cast) > 0 {
+			u.WriteString("出场：" + strings.Join(focus.Cast, "、") + "\n")
+		}
+		if len(focus.Places) > 0 {
+			u.WriteString("地点：" + strings.Join(focus.Places, "、") + "\n")
+		}
+		if len(focus.Tags) > 0 {
+			u.WriteString("标签：" + strings.Join(focus.Tags, "、") + "\n")
+		}
+		u.WriteString("\n【同章其他场（勿展开成文，仅作衔接参考）】\n")
+		for _, sc := range in.Scenes {
+			mark := ""
+			if sc.ID != "" && sc.ID == focus.ID {
+				mark = " ← 当前"
+			} else if sc.Ord == focus.Ord && focus.ID == "" {
+				mark = " ← 当前"
+			}
+			u.WriteString(fmt.Sprintf("%d. 《%s》%s：%s\n", sc.Ord+1, sc.Title, mark, clip(sc.Summary, 80)))
+		}
+	} else if len(in.Scenes) > 0 {
+		u.WriteString("\n【本章场景链 · 正文须按此顺序展开】\n")
+		for _, sc := range in.Scenes {
+			u.WriteString(fmt.Sprintf("%d. 《%s》", sc.Ord+1, sc.Title))
+			if sc.TargetWords > 0 {
+				u.WriteString(fmt.Sprintf("（约 %d 字）", sc.TargetWords))
+			}
+			if sc.Tension > 0 {
+				u.WriteString(fmt.Sprintf(" 张力%d", sc.Tension))
+			}
+			if sc.Beat != "" {
+				u.WriteString(" · " + sc.Beat)
+			}
+			u.WriteString("\n")
+			if strings.TrimSpace(sc.Summary) != "" {
+				u.WriteString(clip(sc.Summary, 400) + "\n")
+			}
+			if len(sc.Cast) > 0 {
+				u.WriteString("  出场：" + strings.Join(sc.Cast, "、") + "\n")
+			}
+			if len(sc.Places) > 0 {
+				u.WriteString("  地点：" + strings.Join(sc.Places, "、") + "\n")
+			}
+			if len(sc.Tags) > 0 {
+				u.WriteString("  标签：" + strings.Join(sc.Tags, "、") + "\n")
+			}
+		}
+	} else if in.Outline != nil && outlineHasContent(in.Outline) && !in.CheckOnly {
+		u.WriteString("\n【提示】本章尚无场景链，控文偏弱；若作者要求可先拆场景再写。\n")
 	}
 	if len(in.Passages) > 0 {
 		u.WriteString("\n【引用正文选区 · 服务端按偏移重读】\n")
@@ -375,6 +480,9 @@ func Explain(in Input) Bind {
 	if in.Outline != nil && outlineHasContent(in.Outline) {
 		t.WriteString("已注入本章章纲。")
 	}
+	if n := len(in.Scenes); n > 0 {
+		t.WriteString(fmt.Sprintf("已注入场景链 %d 场。", n))
+	}
 	if n := len(in.Threads); n > 0 {
 		t.WriteString(fmt.Sprintf("未回收线索 %d 条须在本章推进。", n))
 	}
@@ -441,8 +549,21 @@ func outlineHasContent(o *Outline) bool {
 	if o == nil {
 		return false
 	}
-	return strings.TrimSpace(o.Beat) != "" || strings.TrimSpace(o.Theme) != "" ||
+	return strings.TrimSpace(o.Beat) != "" || len(o.Beats) > 0 || strings.TrimSpace(o.Theme) != "" ||
 		strings.TrimSpace(o.Synopsis) != "" || len(o.Cast) > 0 || strings.TrimSpace(o.Forbid) != ""
+}
+
+func focusScene(in Input) *Scene {
+	id := strings.TrimSpace(in.FocusSceneID)
+	if id == "" || len(in.Scenes) == 0 {
+		return nil
+	}
+	for i := range in.Scenes {
+		if in.Scenes[i].ID == id {
+			return &in.Scenes[i]
+		}
+	}
+	return nil
 }
 
 func clip(s string, n int) string {
