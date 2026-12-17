@@ -667,7 +667,7 @@ async function loadOverview() {
         <span class="hint" v-else-if="work.midView === 'setup'">类型 / 章数 / 总字数 → 每章建议字数 · Agent 默认挂钩</span>
         <span class="hint" v-else-if="work.midView === 'cast'">添加 / 钉死 / 出场跳转 · 不必滚左栏</span>
         <span class="hint" v-else-if="work.midView === 'structure'">完整提纲 + 出场 · 与正文解耦</span>
-        <span class="hint" v-else-if="work.midView === 'timeline'">人 / 地 / 事三泳道 · 点格子跳正文</span>
+        <span class="hint" v-else-if="work.midView === 'timeline'">按章查看事件 · 点人物跳正文</span>
         <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
         <span style="flex: 1" />
         <template v-if="work.midView === 'write'">
@@ -696,6 +696,7 @@ async function loadOverview() {
       />
       <ChapterStructure v-show="work.midView === 'structure'" />
       <Timeline
+        @open="selectChapter"
         v-show="work.midView === 'timeline'"
         @jump="(cid, chapterId) => { const ch = work.characters.find((x) => x.id === cid); if (ch) jumpChar(ch, chapterId) }"
       />

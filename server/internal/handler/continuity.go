@@ -30,14 +30,21 @@ type timelineLane struct {
 	Beats       []timelineBeat `json:"beats"`
 }
 
+type timelineEvent struct {
+	model.Event
+	ActorIDs []string `json:"actorIds"`
+	Place    string   `json:"place"`
+}
+
 type timelineChapter struct {
-	ID      string `json:"id"`
-	Idx     int    `json:"idx"`
-	Title   string `json:"title"`
-	Status  string `json:"status"`
-	Summary string `json:"summary"`
-	EventID string `json:"eventId"`
-	Place   string `json:"place"`
+	Events  []timelineEvent `json:"events"`
+	ID      string          `json:"id"`
+	Idx     int             `json:"idx"`
+	Title   string          `json:"title"`
+	Status  string          `json:"status"`
+	Summary string          `json:"summary"`
+	EventID string          `json:"eventId"`
+	Place   string          `json:"place"`
 }
 
 type placeView struct {
@@ -62,7 +69,7 @@ func (a *API) AdmitChapter(ch model.Chapter) map[string]int {
 	var apps []model.Appearance
 	a.DB.Where("chapter_id = ?", ch.ID).Find(&apps)
 	var ev model.Event
-	if err := a.DB.Where("chapter_id = ?", ch.ID).First(&ev).Error; err != nil {
+	if err := a.DB.Where("chapter_id = ? AND source = ?", ch.ID, "confirm").Order("created_at, id").First(&ev).Error; err != nil {
 		ev = model.Event{
 			ID: id.New(), WorkID: ch.WorkID, ChapterID: ch.ID, Idx: ch.Idx,
 			Title: ch.Title, Summary: ch.Summary, Source: "confirm",
@@ -200,10 +207,12 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	var chapters []model.Chapter
 	a.DB.Where("work_id = ?", work.ID).Order("idx asc").Find(&chapters)
 	var events []model.Event
-	a.DB.Where("work_id = ?", work.ID).Find(&events)
-	evByCh := map[string]model.Event{}
-	for _, e := range events {
-		evByCh[e.ChapterID] = e
+	a.DB.Where("work_id = ?", work.ID).Order("idx, created_at, id").Find(&events)
+	var links []model.EventCharacter
+	a.DB.Where("event_id IN (?)", a.DB.Model(&model.Event{}).Select("id").Where("work_id = ?", work.ID)).Order("character_id").Find(&links)
+	actors := map[string][]string{}
+	for _, link := range links {
+		actors[link.EventID] = append(actors[link.EventID], link.CharacterID)
 	}
 	var locs []model.Location
 	a.DB.Where("work_id = ?", work.ID).Order("name asc").Find(&locs)
@@ -211,14 +220,21 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	for _, l := range locs {
 		locName[l.ID] = l.Name
 	}
+	evByCh := map[string][]timelineEvent{}
+	for _, e := range events {
+		evByCh[e.ChapterID] = append(evByCh[e.ChapterID], timelineEvent{Event: e, ActorIDs: actors[e.ID], Place: locName[e.LocationID]})
+	}
 	var cols []timelineChapter
 	for _, ch := range chapters {
 		col := timelineChapter{ID: ch.ID, Idx: ch.Idx, Title: ch.Title, Status: ch.Status, Summary: ch.Summary}
-		if e, ok := evByCh[ch.ID]; ok {
-			col.EventID = e.ID
-			col.Place = locName[e.LocationID]
-			if e.Summary != "" {
-				col.Summary = e.Summary
+		col.Events = evByCh[ch.ID]
+		// Keep a representative event for older clients, preferring confirmed text.
+		for _, e := range col.Events {
+			if col.EventID == "" || e.Source == "confirm" {
+				col.EventID, col.Place = e.ID, e.Place
+				if e.Source == "confirm" {
+					break
+				}
 			}
 		}
 		cols = append(cols, col)
@@ -236,36 +252,59 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	}
 	var facts []model.StateLedger
 	a.DB.Where("work_id = ? AND status = ?", work.ID, "active").Find(&facts)
+	names := map[string]string{}
+	for _, ch := range chars {
+		names[ch.ID] = ch.Name
+	}
+	var relations []model.Relation
+	a.DB.Where("work_id = ?", work.ID).Find(&relations)
+	byRelation := map[string]model.Relation{}
+	for _, r := range relations {
+		byRelation[r.ID] = r
+	}
 	factMap := map[string][]string{}
 	for _, f := range facts {
 		if f.Field == "present" {
 			continue
 		}
-		factMap[f.CharacterID+"|"+f.ChapterID] = append(factMap[f.CharacterID+"|"+f.ChapterID], f.Value)
+		if r, ok := byRelation[f.RelationID]; ok && f.Field == "relation" {
+			for id, other := range map[string]string{r.FromID: r.ToID, r.ToID: r.FromID} {
+				if names[other] != "" {
+					key := id + "|" + f.ChapterID
+					factMap[key] = append(factMap[key], "与"+names[other]+f.Value)
+				}
+			}
+		} else if f.CharacterID != "" {
+			key := f.CharacterID + "|" + f.ChapterID
+			factMap[key] = append(factMap[key], f.Value)
+		}
 	}
 	var lanes []timelineLane
 	for _, ch := range chars {
 		lane := timelineLane{CharacterID: ch.ID, Name: ch.Name}
 		byCh := appMap[ch.ID]
-		if len(byCh) == 0 {
-			continue
-		}
 		for _, col := range cols {
 			ap, ok := byCh[col.ID]
-			if !ok {
+			values := factMap[ch.ID+"|"+col.ID]
+			if !ok && len(values) == 0 {
 				continue
 			}
 			evTitle := ""
-			if e, ok := evByCh[col.ID]; ok {
-				evTitle = e.Title
+			for _, e := range col.Events {
+				if e.ID == col.EventID {
+					evTitle = e.Title
+					break
+				}
 			}
 			lane.Beats = append(lane.Beats, timelineBeat{
 				ChapterID: col.ID, Idx: col.Idx, Title: col.Title,
 				Count: ap.Count, Event: evTitle,
-				Facts: factMap[ch.ID+"|"+col.ID],
+				Facts: values,
 			})
 		}
-		lanes = append(lanes, lane)
+		if len(lane.Beats) > 0 {
+			lanes = append(lanes, lane)
+		}
 	}
 	var pending int64
 	a.DB.Model(&model.PendingProposal{}).Where("work_id = ? AND status = ?", work.ID, "pending").Count(&pending)
