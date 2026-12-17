@@ -6,6 +6,7 @@ import AgentPane from '../components/agent/AgentPane.vue'
 import RelationCanvas from '../components/canvas/RelationCanvas.vue'
 import BodyRail, { type RailNode } from '../components/editor/BodyRail.vue'
 import ChapterBody from '../components/editor/ChapterBody.vue'
+import ReadMode from '../components/editor/ReadMode.vue'
 import CharacterDesk from '../components/cast/CharacterDesk.vue'
 import WorkSetup from '../components/setup/WorkSetup.vue'
 import ChapterStructure from '../components/structure/ChapterStructure.vue'
@@ -260,6 +261,11 @@ function showWrite() {
   work.midView = 'write'
 }
 
+function setReadMode(on: boolean) {
+  work.readMode = on
+  if (on) showDiff.value = false
+}
+
 function draftCurrentChapter() {
   const ch = work.chapter
   if (!ch) {
@@ -437,6 +443,7 @@ async function toggleDiff() {
   if (!work.chapter) return
   showDiff.value = !showDiff.value
   if (showDiff.value) {
+    work.readMode = false
     const res = await api.get<{ spans: DiffSpan[] }>(`/api/v1/chapters/${work.chapter.id}/diff`)
     spans.value = res.spans || []
   }
@@ -716,7 +723,7 @@ async function loadOverview() {
         <span class="hint" v-else-if="work.midView === 'structure'">章纲 + 场景链 · 少字控多字 · 聚光同步高亮</span>
         <span class="hint" v-else-if="work.midView === 'storyboard'">左→右 = 正文序 · 点出场芯片聚光 · 与章纲共数据</span>
         <span class="hint" v-else-if="work.midView === 'timeline'">点人物跳正文 · 矩阵内点地点或事件引用并开章</span>
-        <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
+        <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ work.readMode ? ' · 阅读' : locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
         <div v-if="work.bundle.chapters.length > 1" class="ch-switch" title="切换当前章（章纲 / 故事板 / 时间线跟着换）">
           <button
             v-for="c in work.bundle.chapters"
@@ -743,6 +750,24 @@ async function loadOverview() {
           ×
         </button>
         <template v-if="work.midView === 'write'">
+          <button
+            class="ghost"
+            type="button"
+            :class="{ active: !work.readMode }"
+            title="编辑正文"
+            @click="setReadMode(false)"
+          >
+            编辑
+          </button>
+          <button
+            class="ghost"
+            type="button"
+            :class="{ active: work.readMode }"
+            title="Kindle 幅面翻页阅读"
+            @click="setReadMode(true)"
+          >
+            阅读
+          </button>
           <span v-if="locked" class="badge">已确认</span>
           <button
             v-if="!locked && work.chapter"
@@ -789,6 +814,15 @@ async function loadOverview() {
           <div v-for="(s, i) in spans" :key="i" :class="'diff-' + s.kind">{{ s.text || ' ' }}</div>
           <p v-if="!spans.length" class="hint">还没有可对比的确认版本。</p>
         </div>
+        <ReadMode
+          v-else-if="work.chapter && work.readMode"
+          :key="'read-' + work.chapter.id"
+          :body="work.chapter.body"
+          :chapter-id="work.chapter.id"
+          :highlight-offset="work.highlightOffset"
+          :cursor-rune="work.cursorRune"
+          @cursor="work.setCursorRune"
+        />
         <div v-else-if="work.chapter" class="write-with-rail">
           <div class="write-main">
             <ChapterBody

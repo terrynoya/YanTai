@@ -11,6 +11,7 @@ export const useWorkStore = defineStore('work', () => {
   const focusCastId = ref('')
   const cursorRune = ref<number | null>(null)
   const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'storyboard' | 'cast' | 'setup'>('canvas')
+  const readMode = ref(false)
   const error = ref('')
 
   const page = computed(() => bundle.value?.pages.find((p) => p.id === pageId.value) || bundle.value?.pages[0])
@@ -60,6 +61,7 @@ export const useWorkStore = defineStore('work', () => {
     highlightLabels.value = labels
     highlightOffset.value = offset != null && offset >= 0 ? offset : null
     midView.value = 'write'
+    readMode.value = false
   }
 
   function setFocusCast(id: string | null | undefined) {
@@ -91,6 +93,7 @@ export const useWorkStore = defineStore('work', () => {
     focusCastId,
     cursorRune,
     midView,
+    readMode,
     error,
     page,
     chapter,
