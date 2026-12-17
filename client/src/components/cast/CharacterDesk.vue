@@ -66,6 +66,7 @@ async function addCharacter() {
 }
 
 function openEdit(ch: Character) {
+  work.setFocusCast(ch.id)
   editId.value = ch.id
   editName.value = ch.name
   editRole.value = ch.role
@@ -155,7 +156,7 @@ watch(
 
     <div class="cast-grid">
       <div class="cast-list">
-        <div v-for="ch in list" :key="ch.id" class="char-block" :class="{ active: editId === ch.id }">
+        <div v-for="ch in list" :key="ch.id" class="char-block" :class="{ active: editId === ch.id, lit: work.focusCastId === ch.id }">
           <div class="item" @click="openEdit(ch)">
             <span>
               {{ ch.name }}

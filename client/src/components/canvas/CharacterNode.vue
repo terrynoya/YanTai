@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Handle, Position } from '@vue-flow/core'
+import { useWorkStore } from '../../stores/work'
 
 const props = defineProps<{
-  data: { name: string; role: string; hint?: string }
+  data: { entityId?: string; name: string; role: string; hint?: string }
   selected?: boolean
 }>()
+
+const work = useWorkStore()
+const spotlight = computed(
+  () => !!(work.focusCastId && props.data.entityId && work.focusCastId === props.data.entityId),
+)
 
 const portraitSrc = computed(() => {
   const h = props.data.hint || ''
@@ -15,7 +21,7 @@ const portraitSrc = computed(() => {
 </script>
 
 <template>
-  <div class="char-node" :class="{ selected }">
+  <div class="char-node" :class="{ selected, spotlight }">
     <Handle type="target" :position="Position.Left" />
     <div class="portrait">
       <img v-if="portraitSrc" :src="portraitSrc" alt="" />

@@ -23,7 +23,9 @@ const placeholder = computed(() => {
     case 'cast':
       return '例如：在角色库增加程野（法医）、林晚（记者）；或给××补一句简介'
     case 'structure':
-      return '例如：补全第 1 章章纲；或按章纲拆成 5 场场景链（plan_scenes）'
+      return '例如：补全第 1 章章纲；或按章纲拆成 5 场（plan_scenes，结果在故事板改）'
+    case 'storyboard':
+      return '例如：平行推演两套场景方案；或给第 2 场后插过渡；或只起草第 3 场'
     case 'write':
       return '例如：按引用扩写码头一夜；或续写到文件袋拆开'
     case 'timeline':

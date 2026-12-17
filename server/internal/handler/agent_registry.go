@@ -112,6 +112,17 @@ func (rc *agentRunCtx) buildRegistry() *agenttool.Registry {
 		Run:        func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolPlanScenes(args)) },
 	})
 	r.Register(agenttool.Def{
+		Name: "fork_scenes", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "平行推演：提交 1–4 套场景链候选到建议队列，不改当前场景表。variants=[{label,note?,scenes:[{title,summary,beat?,tension?,tags?,castIds?,placeNames?,targetWords?}]}]。作者在故事板采用后才写库。多方案/备选必须用本工具，禁止 plan_scenes。",
+		Parameters: map[string]any{
+			"chapterId": str, "idx": num, "label": str, "note": str,
+			"variants": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"scenes":   map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		},
+		IntentTags: []string{"scenes", "draft"},
+		Run:        func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolForkScenes(args)) },
+	})
+	r.Register(agenttool.Def{
 		Name: "allocate_scene_words", Domain: "scenes", Risk: agenttool.RiskMutate,
 		Description: "按章目标字数给各场分配 targetWords。mode=equal|tension（默认 tension）。可传 chapterWords 覆盖定调派生值。",
 		Parameters:  map[string]any{"chapterId": str, "idx": num, "mode": str, "chapterWords": num},

@@ -8,7 +8,9 @@ export const useWorkStore = defineStore('work', () => {
   const chapterId = ref('')
   const highlightLabels = ref<string[]>([])
   const highlightOffset = ref<number | null>(null)
-  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'cast' | 'setup'>('canvas')
+  const focusCastId = ref('')
+  const cursorRune = ref<number | null>(null)
+  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'storyboard' | 'cast' | 'setup'>('canvas')
   const error = ref('')
 
   const page = computed(() => bundle.value?.pages.find((p) => p.id === pageId.value) || bundle.value?.pages[0])
@@ -25,6 +27,8 @@ export const useWorkStore = defineStore('work', () => {
     chapterId.value = bundle.value.chapters.find((c) => c.id === keepCh)?.id || bundle.value.chapters[0]?.id || ''
     highlightLabels.value = []
     highlightOffset.value = null
+    focusCastId.value = ''
+    cursorRune.value = null
   }
 
   function replaceChar(ch: Character) {
@@ -58,6 +62,19 @@ export const useWorkStore = defineStore('work', () => {
     midView.value = 'write'
   }
 
+  function setFocusCast(id: string | null | undefined) {
+    focusCastId.value = id || ''
+  }
+
+  function toggleFocusCast(id: string) {
+    if (!id) return
+    focusCastId.value = focusCastId.value === id ? '' : id
+  }
+
+  function setCursorRune(n: number | null | undefined) {
+    cursorRune.value = n != null && n >= 0 ? n : null
+  }
+
   function replacePage(p: Page) {
     if (!bundle.value) return
     const i = bundle.value.pages.findIndex((x) => x.id === p.id)
@@ -71,6 +88,8 @@ export const useWorkStore = defineStore('work', () => {
     chapterId,
     highlightLabels,
     highlightOffset,
+    focusCastId,
+    cursorRune,
     midView,
     error,
     page,
@@ -84,5 +103,8 @@ export const useWorkStore = defineStore('work', () => {
     replacePage,
     appearancesOf,
     jumpTo,
+    setFocusCast,
+    toggleFocusCast,
+    setCursorRune,
   }
 })

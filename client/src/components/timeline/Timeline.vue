@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../../api'
+import { useAgentStore } from '../../stores/agent'
 import { useCitationStore } from '../../stores/citation'
 import { useWorkStore } from '../../stores/work'
 
@@ -9,18 +10,55 @@ type Lane = { characterId: string; name: string; beats: Beat[] }
 type Col = { id: string; idx: number; title: string; status: string; summary: string; place?: string }
 type Place = { id: string; name: string; chapters: number[] }
 type Thread = { id: string; title: string; plantedChapter: number; dueChapter: number; status: string }
+type TimelineEvent = {
+  id: string
+  chapterId: string
+  idx: number
+  title: string
+  summary: string
+  source: string
+  place: string
+  label: string
+}
+type Proposal = { id: string; kind: string; status: string; text: string; chapter: number }
 
 const work = useWorkStore()
+const agent = useAgentStore()
 const citations = useCitationStore()
-const emit = defineEmits<{ jump: [characterId: string, chapterId: string] }>()
+const emit = defineEmits<{
+  jump: [characterId: string, chapterId: string]
+  openChapter: [chapterId: string]
+}>()
+
 const lanes = ref<Lane[]>([])
 const cols = ref<Col[]>([])
 const places = ref<Place[]>([])
 const threads = ref<Thread[]>([])
+const events = ref<TimelineEvent[]>([])
+const proposals = ref<Proposal[]>([])
 const proposalCount = ref(0)
 const err = ref('')
+const busy = ref('')
 const threadTitle = ref('')
 const threadDue = ref(0)
+
+const hasDraftBody = computed(() => (work.bundle?.chapters || []).some((c) => c.status !== 'confirmed' && !!(c.body || '').trim()))
+const hasConfirmed = computed(() => cols.value.some((c) => c.status === 'confirmed'))
+
+function beatOf(lane: Lane, chapterId: string) {
+  return lane.beats.find((b) => b.chapterId === chapterId)
+}
+
+function eventsInChapter(chapterId: string) {
+  return events.value.filter((e) => e.chapterId === chapterId)
+}
+
+/** 事泳道：每个事件一行；同章多事件各自占行 */
+const eventRows = computed(() => {
+  const list = events.value.slice()
+  list.sort((a, b) => a.idx - b.idx || a.title.localeCompare(b.title, 'zh'))
+  return list
+})
 
 async function load() {
   if (!work.bundle) return
@@ -29,7 +67,9 @@ async function load() {
     const res = await api.get<{
       lanes: Lane[]
       chapters: Col[]
+      events?: TimelineEvent[]
       proposalCount: number
+      proposals?: Proposal[]
       places: Place[]
       threads: Thread[]
     }>(`/api/v1/works/${work.bundle.id}/timeline`)
@@ -37,6 +77,8 @@ async function load() {
     cols.value = res.chapters || []
     places.value = res.places || []
     threads.value = res.threads || []
+    events.value = res.events || []
+    proposals.value = res.proposals || []
     proposalCount.value = res.proposalCount || 0
     if (!threadDue.value) threadDue.value = (work.chapter?.idx || 1) + 1
   } catch (e: any) {
@@ -46,23 +88,70 @@ async function load() {
 
 async function addThread() {
   if (!work.bundle || !threadTitle.value.trim()) return
-  await api.post(`/api/v1/works/${work.bundle.id}/threads`, {
-    title: threadTitle.value.trim(),
-    plantedChapter: work.chapter?.idx || 1,
-    dueChapter: threadDue.value,
-  })
-  threadTitle.value = ''
-  await load()
+  busy.value = 'thread'
+  try {
+    await api.post(`/api/v1/works/${work.bundle.id}/threads`, {
+      title: threadTitle.value.trim(),
+      plantedChapter: work.chapter?.idx || 1,
+      dueChapter: threadDue.value,
+    })
+    threadTitle.value = ''
+    await load()
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    busy.value = ''
+  }
 }
 
 async function resolveThread(id: string) {
-  await api.post(`/api/v1/threads/${id}/resolve`)
-  await load()
+  busy.value = id
+  try {
+    await api.post(`/api/v1/threads/${id}/resolve`)
+    await load()
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    busy.value = ''
+  }
 }
 
 async function deferThread(id: string) {
-  await api.post(`/api/v1/threads/${id}/defer`, { by: 1 })
-  await load()
+  busy.value = id
+  try {
+    await api.post(`/api/v1/threads/${id}/defer`, { by: 1 })
+    await load()
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function acceptProposal(id: string) {
+  busy.value = id
+  try {
+    await api.post(`/api/v1/proposals/${id}/accept`)
+    agent.bumpContent()
+    await load()
+    if (work.bundle) await work.load(work.bundle.id)
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function rejectProposal(id: string) {
+  busy.value = id
+  try {
+    await api.post(`/api/v1/proposals/${id}/reject`)
+    await load()
+  } catch (e: any) {
+    err.value = e.message || String(e)
+  } finally {
+    busy.value = ''
+  }
 }
 
 function threadTone(th: Thread) {
@@ -76,76 +165,59 @@ function citePlace(p: Place) {
   citations.upsert({ id: `loc:${p.id}`, kind: 'location', label: `地点·${p.name}` })
 }
 
-function eventsOf(chapterId: string) {
-  return (work.bundle?.events || []).filter((e) => e.chapterId === chapterId)
+function openPlaceInChapter(p: Place, c: Col) {
+  citePlace(p)
+  emit('openChapter', c.id)
 }
 
-function eventLabel(c: Col) {
-  const evs = eventsOf(c.id)
-  const plan = evs.find((e) => e.source === 'plan')
-  if (plan?.summary) return '计划·' + plan.summary.slice(0, 8)
-  if (c.place) return c.place
-  if (evs[0]) return evs[0].title.slice(0, 8)
-  return '事件'
+function citeEvent(ev: TimelineEvent) {
+  citations.upsert({
+    id: `event:${ev.id}`,
+    kind: 'event',
+    label: ev.source === 'plan' ? `计划·${ev.title}` : `事件·${ev.title}`,
+  })
 }
 
-function eventTitle(c: Col) {
-  return eventsOf(c.id)
-    .map((e) => e.summary || e.title)
-    .filter(Boolean)
-    .join(' / ') || c.summary
-}
-
-function citeChapterEvent(c: Col) {
-  const ev = eventsOf(c.id).find((e) => e.source !== 'plan') || eventsOf(c.id)[0]
-  if (!ev) return
-  citations.upsert({ id: `event:${ev.id}`, kind: 'event', label: `事件·${ev.title}` })
+function openEvent(ev: TimelineEvent) {
+  citeEvent(ev)
+  if (ev.chapterId) emit('openChapter', ev.chapterId)
 }
 
 function placeInChapter(place: Place, idx: number) {
   return (place.chapters || []).includes(idx)
 }
 
+function openChapter(c: Col) {
+  emit('openChapter', c.id)
+}
+
 onMounted(load)
 watch(() => work.bundle?.id, load)
 watch(() => work.chapter?.status, load)
 watch(() => work.bundle?.events?.length, load)
+watch(() => work.midView, (v) => {
+  if (v === 'timeline') void load()
+})
+watch(
+  () => work.chapterId,
+  () => {
+    if (work.midView !== 'timeline') return
+    void nextTick(() => {
+      document.querySelector('.timeline-table thead th.current')?.scrollIntoView({ inline: 'center', block: 'nearest' })
+    })
+  },
+)
 </script>
 
 <template>
   <div class="timeline">
     <p v-if="err" class="err">{{ err }}</p>
-    <p class="hint" style="padding: 8px 12px">
-      人 / 地 / 事三泳道。点人格跳正文；点地点或事件可进引用篮。
-      <template v-if="proposalCount">待采用建议 {{ proposalCount }} 条。</template>
+    <p class="hint timeline-legend">
+      <span><strong>人</strong>格子 → 跳正文出场</span>
+      <span><strong>地 / 事</strong>格子 → 进引用篮并打开该章</span>
+      <span><strong>章头</strong>（下表第一行）→ 打开正文</span>
+      <template v-if="proposalCount"> · 建议 {{ proposalCount }} 条见下方</template>
     </p>
-    <div class="side-section" style="display: flex; flex-wrap: wrap; gap: 12px">
-      <div>
-        <div class="hint">线索</div>
-        <div
-          v-for="th in threads.filter((t) => t.status !== 'resolved')"
-          :key="th.id"
-          class="item"
-          :class="{ overdue: threadTone(th) === 'overdue', due: threadTone(th) === 'due' }"
-        >
-          <span>
-            {{ th.title }}
-            （第{{ th.plantedChapter }}章种下
-            <template v-if="th.dueChapter"> · 第{{ th.dueChapter }}章到期</template>
-            <template v-if="threadTone(th) === 'overdue'"> · 已逾期</template>
-            <template v-else-if="threadTone(th) === 'due'"> · 本章到期</template>
-            ）
-          </span>
-          <button class="ghost appear-chip" type="button" @click="deferThread(th.id)">延后一章</button>
-          <button class="ghost appear-chip" type="button" @click="resolveThread(th.id)">收回</button>
-        </div>
-        <div class="form-row">
-          <input v-model="threadTitle" placeholder="新线索，例如：文件袋里还有什么" />
-          <input v-model.number="threadDue" type="number" min="1" style="width: 72px" title="到期章" />
-          <button class="ghost" type="button" @click="addThread">记下</button>
-        </div>
-      </div>
-    </div>
 
     <div v-if="!cols.length" class="hint" style="padding: 12px">还没有章节。先写或导入一章。</div>
     <div v-else class="timeline-scroll">
@@ -153,9 +225,18 @@ watch(() => work.bundle?.events?.length, load)
         <thead>
           <tr>
             <th class="lane-name">泳道</th>
-            <th v-for="c in cols" :key="c.id">
-              <div>第{{ c.idx }}章</div>
-              <small>{{ c.status === 'confirmed' ? '确认' : '草稿' }}</small>
+            <th v-for="c in cols" :key="c.id" :class="{ current: c.id === work.chapterId }">
+              <button
+                class="chapter-head"
+                :class="{ current: c.id === work.chapterId }"
+                type="button"
+                :title="'查看本章；点「打开」进正文'"
+                @click="work.chapterId = c.id"
+              >
+                <div class="chapter-head-main">第{{ c.idx }}章<template v-if="c.id === work.chapterId"> · 当前</template></div>
+                <small>{{ c.status === 'confirmed' ? '确认' : '草稿' }} · {{ c.title || '未命名' }}</small>
+              </button>
+              <button class="ghost appear-chip" type="button" style="margin-top: 4px" @click="openChapter(c)">打开正文</button>
             </th>
           </tr>
         </thead>
@@ -165,18 +246,22 @@ watch(() => work.bundle?.events?.length, load)
           </tr>
           <tr v-if="!lanes.length">
             <th class="lane-name">—</th>
-            <td :colspan="cols.length" class="hint">确认一章后才有角色出场刻度</td>
+            <td :colspan="cols.length" class="hint">
+              <template v-if="hasDraftBody">有正文时会扫描出场；若仍为空，检查角色名是否写进正文。</template>
+              <template v-else>写正文或导入后，出场会按章显示在这里。</template>
+            </td>
           </tr>
           <tr v-for="lane in lanes" :key="lane.characterId">
             <th class="lane-name">{{ lane.name }}</th>
-            <td v-for="c in cols" :key="c.id">
+            <td v-for="c in cols" :key="c.id" :class="{ current: c.id === work.chapterId }">
               <button
-                v-if="lane.beats.find((b) => b.chapterId === c.id)"
+                v-if="beatOf(lane, c.id)"
                 class="beat"
                 type="button"
+                :title="(beatOf(lane, c.id)?.facts || []).join('；') || '跳到正文出场'"
                 @click="emit('jump', lane.characterId, c.id)"
               >
-                ×{{ lane.beats.find((b) => b.chapterId === c.id)?.count }}
+                ×{{ beatOf(lane, c.id)?.count }}
               </button>
             </td>
           </tr>
@@ -186,18 +271,24 @@ watch(() => work.bundle?.events?.length, load)
           </tr>
           <tr v-if="!places.length">
             <th class="lane-name">—</th>
-            <td :colspan="cols.length" class="hint">确认章后会抽出地点</td>
+            <td :colspan="cols.length" class="hint">
+              <template v-if="hasConfirmed">已确认章若仍无地点，可能被噪声过滤或正文未出现地名。</template>
+              <template v-else>确认一章后才会抽出地点（草稿章不自动进地泳道）。</template>
+            </td>
           </tr>
           <tr v-for="p in places" :key="p.id">
             <th class="lane-name">
-              <button class="ghost appear-chip" type="button" @click="citePlace(p)">{{ p.name }}</button>
+              <button class="ghost appear-chip" type="button" title="加入引用篮" @click="citePlace(p)">
+                {{ p.name }}
+              </button>
             </th>
-            <td v-for="c in cols" :key="c.id">
+            <td v-for="c in cols" :key="c.id" :class="{ current: c.id === work.chapterId }">
               <button
                 v-if="placeInChapter(p, c.idx)"
                 class="beat place-beat"
                 type="button"
-                @click="citePlace(p)"
+                :title="'打开第' + c.idx + '章并引用「' + p.name + '」'"
+                @click="openPlaceInChapter(p, c)"
               >
                 ●
               </button>
@@ -205,25 +296,105 @@ watch(() => work.bundle?.events?.length, load)
           </tr>
 
           <tr class="lane-group">
-            <th class="lane-name lane-head" :colspan="cols.length + 1">事</th>
+            <th class="lane-name lane-head" :colspan="cols.length + 1">
+              事
+              <small v-if="eventRows.length" class="lane-count">{{ eventRows.length }}</small>
+            </th>
           </tr>
-          <tr>
-            <th class="lane-name">本章事件</th>
-            <td v-for="c in cols" :key="c.id">
+          <tr v-if="!eventRows.length">
+            <th class="lane-name">—</th>
+            <td :colspan="cols.length" class="hint">
+              章纲保存会产生「计划」事件；确认章后沉淀确认事件。灰底为计划，未写入正文事实。
+            </td>
+          </tr>
+          <tr v-for="ev in eventRows" :key="ev.id" class="event-row">
+            <th class="lane-name">
               <button
-                v-if="c.place || work.bundle?.events?.some((e) => e.chapterId === c.id)"
-                class="beat event-beat"
+                class="ghost appear-chip event-name"
+                :class="{ plan: ev.source === 'plan' }"
                 type="button"
-                :title="eventTitle(c)"
-                @click="citeChapterEvent(c)"
+                :title="ev.summary || ev.title"
+                @click="citeEvent(ev)"
               >
-                {{ eventLabel(c) }}
+                {{ ev.source === 'plan' ? '计划·' : '' }}{{ ev.title || '事件' }}
               </button>
-              <span v-else class="hint">—</span>
+            </th>
+            <td v-for="c in cols" :key="c.id" :class="{ current: c.id === work.chapterId }">
+              <button
+                v-if="ev.chapterId === c.id"
+                class="beat event-beat"
+                :class="{ plan: ev.source === 'plan' }"
+                type="button"
+                :title="(ev.summary || ev.title) + (ev.place ? ' · ' + ev.place : '')"
+                @click="openEvent(ev)"
+              >
+                {{ ev.label || ev.title }}
+              </button>
+              <span v-else class="hint muted-dash">·</span>
+            </td>
+          </tr>
+          <!-- 无独立 Event 记录但有章地点摘要时，补一行「章地点」提示 -->
+          <tr v-if="eventRows.length && cols.some((c) => c.place && !eventsInChapter(c.id).length)">
+            <th class="lane-name"><span class="hint">章地点（无事件卡）</span></th>
+            <td v-for="c in cols" :key="c.id" :class="{ current: c.id === work.chapterId }">
+              <span v-if="c.place && !eventsInChapter(c.id).length" class="hint place-only" :title="c.place">
+                {{ c.place }}
+              </span>
             </td>
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div class="timeline-side">
+      <div class="timeline-side-block">
+        <div class="hint">线索</div>
+        <div class="timeline-side-scroll">
+          <div
+            v-for="th in threads.filter((t) => t.status !== 'resolved')"
+            :key="th.id"
+            class="item"
+            :class="{ overdue: threadTone(th) === 'overdue', due: threadTone(th) === 'due' }"
+          >
+            <span>
+              {{ th.title }}
+              （第{{ th.plantedChapter }}章种下
+              <template v-if="th.dueChapter"> · 第{{ th.dueChapter }}章到期</template>
+              <template v-if="threadTone(th) === 'overdue'"> · 已逾期</template>
+              <template v-else-if="threadTone(th) === 'due'"> · 本章到期</template>
+              ）
+            </span>
+            <button class="ghost appear-chip" type="button" :disabled="busy === th.id" @click="deferThread(th.id)">
+              延后一章
+            </button>
+            <button class="ghost appear-chip" type="button" :disabled="busy === th.id" @click="resolveThread(th.id)">
+              收回
+            </button>
+          </div>
+        </div>
+        <div class="form-row">
+          <input v-model="threadTitle" placeholder="新线索，例如：文件袋里还有什么" />
+          <input v-model.number="threadDue" type="number" min="1" style="width: 72px" title="到期章" />
+          <button class="ghost" type="button" :disabled="busy === 'thread'" @click="addThread">记下</button>
+        </div>
+      </div>
+
+      <div v-if="proposals.length" class="timeline-side-block">
+        <div class="hint">待采用建议（{{ proposalCount }}）</div>
+        <div class="timeline-side-scroll">
+          <div v-for="p in proposals" :key="p.id" class="item proposal-item">
+            <span>
+              <template v-if="p.chapter">第{{ p.chapter }}章 · </template>{{ p.text }}
+            </span>
+            <button class="ghost appear-chip" type="button" :disabled="busy === p.id" @click="acceptProposal(p.id)">
+              采用
+            </button>
+            <button class="ghost appear-chip" type="button" :disabled="busy === p.id" @click="rejectProposal(p.id)">
+              忽略
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>

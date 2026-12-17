@@ -47,12 +47,28 @@ type placeView struct {
 }
 
 type proposalView struct {
-	ID      string         `json:"id"`
-	Kind    string         `json:"kind"`
-	Status  string         `json:"status"`
-	Text    string         `json:"text"`
-	Chapter int            `json:"chapter"`
-	Payload ledger.Payload `json:"payload"`
+	ID        string            `json:"id"`
+	Kind      string            `json:"kind"`
+	Status    string            `json:"status"`
+	Text      string            `json:"text"`
+	Chapter   int               `json:"chapter"`
+	ChapterID string            `json:"chapterId,omitempty"`
+	Payload   ledger.Payload    `json:"payload"`
+	Fork      *sceneForkPayload `json:"fork,omitempty"`
+}
+
+func viewProposal(p model.PendingProposal, nameOf map[string]string) proposalView {
+	v := proposalView{
+		ID: p.ID, Kind: p.Kind, Status: p.Status, Text: formatProposalText(p, nameOf),
+		Chapter: proposalChapterIdx(p), ChapterID: p.ChapterID,
+		Payload: ledger.DecodePayload(p.PayloadJSON),
+	}
+	if p.Kind == "scene_fork" {
+		if fork, ok := parseSceneFork(p.PayloadJSON); ok {
+			v.Fork = &fork
+		}
+	}
+	return v
 }
 
 func (a *API) AdmitChapter(ch model.Chapter) map[string]int {
@@ -190,6 +206,17 @@ func (a *API) pruneBadPlaces(workID string) {
 	}
 }
 
+type timelineEventView struct {
+	ID        string `json:"id"`
+	ChapterID string `json:"chapterId"`
+	Idx       int    `json:"idx"`
+	Title     string `json:"title"`
+	Summary   string `json:"summary"`
+	Source    string `json:"source"` // plan | confirm | …
+	Place     string `json:"place"`
+	Label     string `json:"label"` // 短标签，UI 格内用
+}
+
 func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	work, err := a.loadWork(c.Param("id"))
 	if err != nil {
@@ -200,10 +227,10 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	var chapters []model.Chapter
 	a.DB.Where("work_id = ?", work.ID).Order("idx asc").Find(&chapters)
 	var events []model.Event
-	a.DB.Where("work_id = ?", work.ID).Find(&events)
-	evByCh := map[string]model.Event{}
+	a.DB.Where("work_id = ?", work.ID).Order("idx asc, created_at asc").Find(&events)
+	evByCh := map[string][]model.Event{}
 	for _, e := range events {
-		evByCh[e.ChapterID] = e
+		evByCh[e.ChapterID] = append(evByCh[e.ChapterID], e)
 	}
 	var locs []model.Location
 	a.DB.Where("work_id = ?", work.ID).Order("name asc").Find(&locs)
@@ -214,14 +241,42 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	var cols []timelineChapter
 	for _, ch := range chapters {
 		col := timelineChapter{ID: ch.ID, Idx: ch.Idx, Title: ch.Title, Status: ch.Status, Summary: ch.Summary}
-		if e, ok := evByCh[ch.ID]; ok {
-			col.EventID = e.ID
-			col.Place = locName[e.LocationID]
-			if e.Summary != "" {
-				col.Summary = e.Summary
+		if list := evByCh[ch.ID]; len(list) > 0 {
+			// 优先确认事件作章摘要；否则用第一条
+			pick := list[0]
+			for _, e := range list {
+				if e.Source != "plan" {
+					pick = e
+					break
+				}
+			}
+			col.EventID = pick.ID
+			col.Place = locName[pick.LocationID]
+			if pick.Summary != "" {
+				col.Summary = pick.Summary
 			}
 		}
 		cols = append(cols, col)
+	}
+	eventViews := make([]timelineEventView, 0, len(events))
+	for _, e := range events {
+		place := locName[e.LocationID]
+		label := strings.TrimSpace(e.Title)
+		if label == "" {
+			label = "事件"
+		}
+		runes := []rune(label)
+		if len(runes) > 10 {
+			label = string(runes[:10]) + "…"
+		}
+		if e.Source == "plan" {
+			label = "计划·" + label
+		}
+		eventViews = append(eventViews, timelineEventView{
+			ID: e.ID, ChapterID: e.ChapterID, Idx: e.Idx,
+			Title: e.Title, Summary: e.Summary, Source: e.Source,
+			Place: place, Label: label,
+		})
 	}
 	var chars []model.Character
 	a.DB.Where("work_id = ? AND status <> ?", work.ID, "ignored").Order("created_at asc").Find(&chars)
@@ -256,8 +311,14 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 				continue
 			}
 			evTitle := ""
-			if e, ok := evByCh[col.ID]; ok {
-				evTitle = e.Title
+			if list := evByCh[col.ID]; len(list) > 0 {
+				evTitle = list[0].Title
+				for _, e := range list {
+					if e.Source != "plan" {
+						evTitle = e.Title
+						break
+					}
+				}
 			}
 			lane.Beats = append(lane.Beats, timelineBeat{
 				ChapterID: col.ID, Idx: col.Idx, Title: col.Title,
@@ -269,6 +330,16 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	}
 	var pending int64
 	a.DB.Model(&model.PendingProposal{}).Where("work_id = ? AND status = ?", work.ID, "pending").Count(&pending)
+	var pendingList []model.PendingProposal
+	a.DB.Where("work_id = ? AND status = ?", work.ID, "pending").Order("created_at asc").Limit(20).Find(&pendingList)
+	nameOf := map[string]string{}
+	for _, ch := range chars {
+		nameOf[ch.ID] = ch.Name
+	}
+	var proposalItems []proposalView
+	for _, p := range pendingList {
+		proposalItems = append(proposalItems, viewProposal(p, nameOf))
+	}
 	var threads []model.NarrativeThread
 	a.DB.Where("work_id = ?", work.ID).Order("planted_chapter asc").Find(&threads)
 	placeCh := map[string][]int{}
@@ -302,7 +373,13 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 		placeViews = append(placeViews, placeView{ID: l.ID, Name: l.Name, Chapters: placeCh[l.Name]})
 	}
 	c.JSON(consts.StatusOK, map[string]any{
-		"chapters": cols, "lanes": lanes, "proposalCount": pending, "threads": threads, "places": placeViews,
+		"chapters":      cols,
+		"lanes":         lanes,
+		"events":        eventViews,
+		"proposalCount": pending,
+		"proposals":     proposalItems,
+		"threads":       threads,
+		"places":        placeViews,
 	})
 }
 
@@ -322,14 +399,7 @@ func (a *API) ListProposals(ctx context.Context, c *app.RequestContext) {
 	}
 	var items []proposalView
 	for _, p := range list {
-		pl := ledger.DecodePayload(p.PayloadJSON)
-		text := nameOf[pl.LeftID] + " 与 " + nameOf[pl.RightID] + " " + pl.Kind
-		if p.Kind == "thread" {
-			text = "线索「" + pl.Title + "」建议第" + itoa(pl.Due) + "章到期"
-		}
-		items = append(items, proposalView{
-			ID: p.ID, Kind: p.Kind, Status: p.Status, Text: text, Chapter: pl.Chapter, Payload: pl,
-		})
+		items = append(items, viewProposal(p, nameOf))
 	}
 	c.JSON(consts.StatusOK, map[string]any{"items": items})
 }
@@ -342,6 +412,23 @@ func (a *API) AcceptProposal(ctx context.Context, c *app.RequestContext) {
 	}
 	if p.Status != "pending" {
 		httperr.BadRequest(c, "该建议已处理")
+		return
+	}
+	var req struct {
+		Ords []int `json:"ords"`
+	}
+	_ = c.BindAndValidate(&req)
+	if p.Kind == "scene_fork" {
+		if err := a.applySceneFork(p, req.Ords); err != nil {
+			httperr.BadRequest(c, err.Error())
+			return
+		}
+		closed := len(req.Ords) == 0
+		if closed {
+			p.Status = "accepted"
+			_ = a.DB.Save(&p).Error
+		}
+		c.JSON(consts.StatusOK, map[string]any{"ok": true, "kind": "scene_fork", "closed": closed})
 		return
 	}
 	pl := ledger.DecodePayload(p.PayloadJSON)

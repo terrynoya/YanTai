@@ -717,6 +717,98 @@ func (rc *agentRunCtx) toolPlanScenes(args map[string]any) toolOutcome {
 	}
 }
 
+func collectForkVariants(args map[string]any) []sceneForkPayload {
+	raw := args["variants"]
+	if raw == nil {
+		raw = args["forks"]
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		scenes, sok := args["scenes"].([]any)
+		if !sok || len(scenes) == 0 {
+			return nil
+		}
+		list = []any{map[string]any{"label": strArg(args, "label"), "note": strArg(args, "note"), "scenes": scenes}}
+	}
+	var out []sceneForkPayload
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			continue
+		}
+		rawScenes, _ := m["scenes"].([]any)
+		if len(rawScenes) == 0 {
+			continue
+		}
+		p := sceneForkPayload{Label: strArg(m, "label"), Note: strArg(m, "note")}
+		for i, s := range rawScenes {
+			sm, _ := s.(map[string]any)
+			if sm == nil {
+				continue
+			}
+			p.Scenes = append(p.Scenes, sceneForkFromMap(sm, i))
+		}
+		if len(p.Scenes) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (rc *agentRunCtx) toolForkScenes(args map[string]any) toolOutcome {
+	chapterID, ch, errMsg := rc.resolveChapterID(args)
+	if errMsg != "" {
+		return toolOutcome{OK: false, Summary: errMsg, Content: errMsg}
+	}
+	variants := collectForkVariants(args)
+	if len(variants) == 0 {
+		return toolOutcome{OK: false, Summary: "需要 variants=[{label,scenes:[...]}]，或顶层 scenes+label", Content: "variants required"}
+	}
+	if len(variants) > 4 {
+		return toolOutcome{OK: false, Summary: "一次最多 4 套方案", Content: "too many variants"}
+	}
+	var pending int64
+	rc.API.DB.Model(&model.PendingProposal{}).
+		Where("work_id = ? AND chapter_id = ? AND kind = ? AND status = ?", rc.Work.ID, chapterID, "scene_fork", "pending").
+		Count(&pending)
+	if int(pending)+len(variants) > 8 {
+		return toolOutcome{OK: false, Summary: "本章待采用场景方案过多，请先采用或丢弃", Content: "too many pending forks"}
+	}
+	existing := rc.API.listSceneUnits(rc.Work.ID, chapterID)
+	baseline := snapshotScenes(existing)
+	now := time.Now()
+	created := make([]map[string]any, 0, len(variants))
+	for i, v := range variants {
+		if len(v.Scenes) > 12 {
+			return toolOutcome{OK: false, Summary: "单套不宜超过 12 场", Content: "too many scenes"}
+		}
+		if strings.TrimSpace(v.Label) == "" {
+			v.Label = fmt.Sprintf("方案%c", 'A'+rune(i))
+		}
+		v.ChapterID = chapterID
+		v.Chapter = ch.Idx
+		v.Baseline = baseline
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return toolOutcome{OK: false, Summary: "序列化方案失败", Content: err.Error()}
+		}
+		row := model.PendingProposal{
+			ID: id.New(), WorkID: rc.Work.ID, ChapterID: chapterID,
+			Kind: "scene_fork", PayloadJSON: string(raw), Status: "pending", CreatedAt: now,
+		}
+		if err := rc.API.DB.Create(&row).Error; err != nil {
+			return toolOutcome{OK: false, Summary: "写入建议失败", Content: err.Error()}
+		}
+		created = append(created, map[string]any{"id": row.ID, "label": v.Label, "count": len(v.Scenes)})
+	}
+	view := map[string]any{"chapterId": chapterID, "idx": ch.Idx, "wroteScenes": false, "variants": created}
+	return toolOutcome{
+		OK: true, Mutated: true,
+		Summary: fmt.Sprintf("已提交第%d章 %d 套场景方案（未改当前链，待作者采用）", ch.Idx, len(created)),
+		Content: agenttool.MustJSON(view), Data: view,
+	}
+}
+
 func (rc *agentRunCtx) ensureSceneWordQuota(chapterID string) []model.SceneUnit {
 	rows := rc.API.listSceneUnits(rc.Work.ID, chapterID)
 	if len(rows) == 0 {
@@ -1090,7 +1182,7 @@ func agentSystemPrompt(intent string) string {
 2. 指示是增加/添加/新建角色 → 只用 create_character（可多次），禁止 draft_chapter_body。
 3. 指示是定调/类型/章数/总字数/文风/人称 → 用 get_work_setup / upsert_work_setup，禁止 draft_chapter_body。
 4. 指示是补全/改章纲 → 必须调用 upsert_outline，且字段分开：beats=短钩子数组（每条一两句，不要整段）；theme=主题短句；synopsis=完整提纲正文（分场流程与写作思路，主槽，必填长文）；castIds/placeNames/forbid。禁止把提纲只写在 beats 或只写在回复里。
-5. 指示是拆场景/规划场景链/补场景 → 用 plan_scenes 或 upsert_scene；丰富单场用 enrich_scene；两场之间过渡用 bridge_scenes。
+5. 指示是拆场景/规划场景链/补场景 → 用 plan_scenes 或 upsert_scene；丰富单场用 enrich_scene；两场之间过渡用 bridge_scenes。指示是平行推演/多方案/备选场景链 → 必须 fork_scenes（写入建议队列，禁止 plan_scenes 直接覆盖）。
 6. 指示是分配场景字数 → allocate_scene_words。
 7. 指示写整章正文 → draft_chapter_body；只写/重写一场 → draft_scene_body（传 sceneId）。
 8. 只读分析用 analyze。
@@ -1102,7 +1194,7 @@ func agentSystemPrompt(intent string) string {
 	case "setup":
 		return base + "\n本轮任务判定：作品定调。先 get_work_setup（若需），再 upsert_work_setup；禁止 draft_chapter_body。"
 	case "scenes":
-		return base + "\n本轮任务判定：章内场景链。可用 list/plan/upsert/reorder/enrich/bridge/allocate；禁止 draft_chapter_body（除非指示同时要求写正文）。"
+		return base + "\n本轮任务判定：章内场景链。可用 list/plan/fork_scenes/upsert/reorder/enrich/bridge/allocate；多方案用 fork_scenes；禁止 draft_chapter_body（除非指示同时要求写正文）。"
 	case "draft":
 		return base + "\n本轮任务判定：起草正文。整章用 draft_chapter_body；单场用 draft_scene_body。"
 	case "analyze":
@@ -1168,7 +1260,8 @@ func llmLooksCompoundTask(s string) bool {
 
 func llmLooksScenes(s string) bool {
 	if strings.Contains(s, "搭桥") || strings.Contains(s, "填缝") || strings.Contains(s, "过渡场") ||
-		strings.Contains(s, "丰富场景") || strings.Contains(s, "分配字数") || strings.Contains(s, "字数配额") {
+		strings.Contains(s, "丰富场景") || strings.Contains(s, "分配字数") || strings.Contains(s, "字数配额") ||
+		strings.Contains(s, "平行推演") || strings.Contains(s, "多方案") || strings.Contains(s, "备选") {
 		return true
 	}
 	if !(strings.Contains(s, "场景") || strings.Contains(s, "场景链") || strings.Contains(s, "分场")) {
