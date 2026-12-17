@@ -9,10 +9,12 @@ import ChapterBody from '../components/editor/ChapterBody.vue'
 import CharacterDesk from '../components/cast/CharacterDesk.vue'
 import WorkSetup from '../components/setup/WorkSetup.vue'
 import ChapterStructure from '../components/structure/ChapterStructure.vue'
+import SceneStoryboard from '../components/structure/SceneStoryboard.vue'
 import Timeline from '../components/timeline/Timeline.vue'
 import { usePaneWidths } from '../composables/usePaneWidths'
 import { rememberWork } from '../lastWork'
 import { acquireLease, startLeaseHeartbeat, stopLeaseHeartbeat } from '../session'
+import { useAgentStore } from '../stores/agent'
 import { useCitationStore } from '../stores/citation'
 import { useWorkStore } from '../stores/work'
 
@@ -21,6 +23,7 @@ const route = useRoute()
 const router = useRouter()
 const work = useWorkStore()
 const citations = useCitationStore()
+const agent = useAgentStore()
 const { widths: paneWidths, dragging: paneDragging, startDrag: startPaneDrag } = usePaneWidths()
 const workbenchStyle = computed(() => ({
   gridTemplateColumns: `${paneWidths.value.left}px minmax(0, 1fr) ${paneWidths.value.right}px`,
@@ -208,6 +211,7 @@ function labelsOf(ch?: Character | null) {
 }
 
 function jumpChar(ch: Character, chapterId?: string) {
+  work.setFocusCast(ch.id)
   const apps = work.appearancesOf(ch.id)
   const ap = chapterId ? apps.find((a) => a.chapterId === chapterId) : apps[0]
   const target = ap?.chapterId || chapterId || apps[0]?.chapterId
@@ -215,6 +219,11 @@ function jumpChar(ch: Character, chapterId?: string) {
   showDiff.value = false
   work.jumpTo(target, labelsOf(ch), ap?.offset)
 }
+
+const focusCastName = computed(() => {
+  if (!work.focusCastId) return ''
+  return work.characters.find((c) => c.id === work.focusCastId)?.name || '角色'
+})
 
 function citeChapter(ch: Chapter) {
   citations.upsert({
@@ -225,13 +234,22 @@ function citeChapter(ch: Chapter) {
   })
 }
 
-function selectChapter(id: string) {
+function selectChapter(id: string, opts?: { openWrite?: boolean }) {
+  if (!id) return
   work.chapterId = id
   work.highlightLabels = []
   work.highlightOffset = null
   showDiff.value = false
   impact.value = ''
-  work.midView = 'write'
+  const stay =
+    work.midView === 'structure' ||
+    work.midView === 'storyboard' ||
+    work.midView === 'timeline' ||
+    work.midView === 'write' ||
+    work.midView === 'cast'
+  if (opts?.openWrite || !stay) {
+    work.midView = 'write'
+  }
 }
 
 function showCanvas() {
@@ -242,12 +260,40 @@ function showWrite() {
   work.midView = 'write'
 }
 
+function draftCurrentChapter() {
+  const ch = work.chapter
+  if (!ch) {
+    err.value = '请先选择一章'
+    return
+  }
+  if (ch.status === 'confirmed') {
+    err.value = '本章已确认。请先「重开修改」再起草。'
+    return
+  }
+  if (agent.running) return
+  citations.upsert({
+    id: `chapter:${ch.id}`,
+    kind: 'chapter',
+    label: `第${ch.idx}章·${ch.title}`,
+    preview: (ch.summary || ch.body || '').replace(/\s+/g, ' ').slice(0, 120),
+  })
+  const hasBody = !!(ch.body || '').trim()
+  const tip = hasBody
+    ? `按第${ch.idx}章章纲与场景链续写/扩写正文，必须调用 draft_chapter_body；尊重已有正文，按场景顺序推进。`
+    : `按第${ch.idx}章章纲与场景链起草正文，必须调用 draft_chapter_body；情节按场景顺序展开。`
+  agent.requestDraft(tip)
+}
+
 function showTimeline() {
   work.midView = 'timeline'
 }
 
 function showStructure() {
   work.midView = 'structure'
+}
+
+function showStoryboard() {
+  work.midView = 'storyboard'
 }
 
 function showCast() {
@@ -629,7 +675,7 @@ async function loadOverview() {
           v-for="ev in work.bundle.events"
           :key="ev.id"
           class="item"
-          @click="selectChapter(ev.chapterId)"
+          @click="selectChapter(ev.chapterId, { openWrite: true })"
         >
           <span>第{{ ev.idx }}章事件<template v-if="ev.place"> · {{ ev.place }}</template></span>
           <small>
@@ -661,17 +707,52 @@ async function loadOverview() {
         <button class="tab" :class="{ active: work.midView === 'setup' }" type="button" @click="showSetup">定调</button>
         <button class="tab" :class="{ active: work.midView === 'cast' }" type="button" @click="showCast">角色</button>
         <button class="tab" :class="{ active: work.midView === 'structure' }" type="button" @click="showStructure">章纲</button>
+        <button class="tab" :class="{ active: work.midView === 'storyboard' }" type="button" @click="showStoryboard">故事板</button>
         <button class="tab" :class="{ active: work.midView === 'write' }" type="button" @click="showWrite">正文</button>
         <button class="tab" :class="{ active: work.midView === 'timeline' }" type="button" @click="showTimeline">时间线</button>
-        <span class="hint" v-if="work.midView === 'canvas'">空格/中键平移 · 左键拖出选框 · 滚轮缩放</span>
+        <span class="hint" v-if="work.midView === 'canvas'">点角色聚光故事板 · 双击跳出场 · 空格/中键平移</span>
         <span class="hint" v-else-if="work.midView === 'setup'">类型 / 章数 / 总字数 → 每章建议字数 · Agent 默认挂钩</span>
-        <span class="hint" v-else-if="work.midView === 'cast'">添加 / 钉死 / 出场跳转 · 不必滚左栏</span>
-        <span class="hint" v-else-if="work.midView === 'structure'">完整提纲 + 出场 · 与正文解耦</span>
-        <span class="hint" v-else-if="work.midView === 'timeline'">按章查看事件 · 点人物跳正文</span>
+        <span class="hint" v-else-if="work.midView === 'cast'">点角色聚光故事板 · 出场跳转 · 不必滚左栏</span>
+        <span class="hint" v-else-if="work.midView === 'structure'">章纲 + 场景链 · 少字控多字 · 聚光同步高亮</span>
+        <span class="hint" v-else-if="work.midView === 'storyboard'">左→右 = 正文序 · 点出场芯片聚光 · 与章纲共数据</span>
+        <span class="hint" v-else-if="work.midView === 'timeline'">点人物跳正文 · 矩阵内点地点或事件引用并开章</span>
         <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
+        <div v-if="work.bundle.chapters.length > 1" class="ch-switch" title="切换当前章（章纲 / 故事板 / 时间线跟着换）">
+          <button
+            v-for="c in work.bundle.chapters"
+            :key="c.id"
+            class="ghost ch-switch-btn"
+            type="button"
+            :class="{ active: c.id === work.chapterId }"
+            @click="selectChapter(c.id)"
+          >
+            {{ c.idx }}
+          </button>
+        </div>
         <span style="flex: 1" />
+        <button
+          v-if="work.focusCastId"
+          class="ghost spotlight-chip"
+          type="button"
+          title="查看含该角色的场景"
+          @click="showStoryboard"
+        >
+          聚光 · {{ focusCastName }}
+        </button>
+        <button v-if="work.focusCastId" class="ghost" type="button" title="取消聚光" @click="work.setFocusCast('')">
+          ×
+        </button>
         <template v-if="work.midView === 'write'">
           <span v-if="locked" class="badge">已确认</span>
+          <button
+            v-if="!locked && work.chapter"
+            type="button"
+            :disabled="agent.running"
+            title="按章纲与场景链起草正文草稿（待采纳）"
+            @click="draftCurrentChapter"
+          >
+            {{ agent.running ? '起草中…' : '起草' }}
+          </button>
           <button v-if="!locked" class="ghost" type="button" @click="confirmChapter">本章确认</button>
           <button v-else class="ghost" type="button" @click="reopenChapter">重开修改</button>
           <button class="ghost" type="button" @click="toggleDiff">{{ showDiff ? '关对比' : '版本对比' }}</button>
@@ -681,6 +762,7 @@ async function loadOverview() {
           <button v-if="versions.length && !locked" class="ghost" type="button" @click="restoreVersion">回滚此版本</button>
         </template>
       </div>
+      <div class="mid-body">
       <div v-show="work.midView === 'canvas'" class="canvas-slot">
         <RelationCanvas
           :key="work.page?.id || 'page'"
@@ -695,10 +777,11 @@ async function loadOverview() {
         @jump="(ch, chapterId) => jumpChar(ch, chapterId)"
       />
       <ChapterStructure v-show="work.midView === 'structure'" />
+      <SceneStoryboard v-show="work.midView === 'storyboard'" />
       <Timeline
-        @open="selectChapter"
         v-show="work.midView === 'timeline'"
         @jump="(cid, chapterId) => { const ch = work.characters.find((x) => x.id === cid); if (ch) jumpChar(ch, chapterId) }"
+        @open-chapter="(chapterId) => selectChapter(chapterId, { openWrite: true })"
       />
       <section v-show="work.midView === 'write'" class="editor">
         <p v-if="impact" class="hint" style="padding: 0 18px">{{ impact }}</p>
@@ -718,6 +801,7 @@ async function loadOverview() {
               @update:body="onBodyEdit"
               @cite="citePassage"
               @viewport="onBodyViewport"
+              @cursor="work.setCursorRune"
             />
             <p v-if="work.highlightLabels.length || work.highlightOffset != null" class="hint" style="padding: 6px 18px">
               已跳到「{{ work.highlightLabels[0] || '出场位置' }}」{{ work.highlightOffset != null ? '索引位置' : '首次出场' }}。点章列表可退出高亮并编辑。
@@ -731,6 +815,7 @@ async function loadOverview() {
           />
         </div>
       </section>
+      </div>
     </main>
 
     <div

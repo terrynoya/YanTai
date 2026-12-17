@@ -188,15 +188,26 @@ function citeSelected(sel: FlowNode[]) {
   }
 }
 
+function firstCharId(sel: FlowNode[]) {
+  for (const n of sel) {
+    const kind = n.data?.entityKind || 'character'
+    const entityId = String(n.data?.entityId || '')
+    if (kind === 'character' && entityId) return entityId
+  }
+  return ''
+}
+
 function onSel(payload: FlowNode[] | { nodes?: FlowNode[] }) {
   const sel = Array.isArray(payload) ? payload : payload.nodes || []
   citeSelected(sel)
+  const cid = firstCharId(sel)
+  if (cid) work.setFocusCast(cid)
 }
 
 function onNodeClick(e: any) {
   const kind = e?.node?.data?.entityKind || e?.data?.entityKind
   const id = e?.node?.data?.entityId || e?.data?.entityId
-  if (kind === 'character' && id) emit('jump', String(id))
+  if (kind === 'character' && id) work.setFocusCast(String(id))
   if (kind === 'location' && id) {
     const loc = locOf(String(id))
     if (loc) citations.upsert({ id: `loc:${loc.id}`, kind: 'location', label: `地点·${loc.name}` })
@@ -205,6 +216,12 @@ function onNodeClick(e: any) {
     const ev = eventOf(String(id))
     if (ev) citations.upsert({ id: `event:${ev.id}`, kind: 'event', label: `事件·${ev.title}` })
   }
+}
+
+function onNodeDblClick(e: any) {
+  const kind = e?.node?.data?.entityKind || e?.data?.entityKind
+  const id = e?.node?.data?.entityId || e?.data?.entityId
+  if (kind === 'character' && id) emit('jump', String(id))
 }
 
 async function onRelConnect(conn: { source?: string; target?: string }) {
@@ -362,6 +379,7 @@ defineExpose({
       @selection-change="onSel"
       @connect="onRelConnect"
       @node-click="onNodeClick"
+      @node-double-click="onNodeDblClick"
     >
       <Background pattern-color="#d9cbb6" :gap="28" />
       <Controls />

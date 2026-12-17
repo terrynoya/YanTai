@@ -43,6 +43,7 @@ func Open(path string) (*gorm.DB, error) {
 		&model.WorkSnapshot{},
 		&model.WorkSnapshotChapter{},
 		&model.ChapterOutline{},
+		&model.SceneUnit{},
 	); err != nil {
 		return nil, err
 	}

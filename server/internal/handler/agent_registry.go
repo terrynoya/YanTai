@@ -66,13 +66,91 @@ func (rc *agentRunCtx) buildRegistry() *agenttool.Registry {
 	})
 	r.Register(agenttool.Def{
 		Name: "upsert_outline", Domain: "outline", Risk: agenttool.RiskMutate,
-		Description: "写入或更新某章完整章纲。beat=一句话钩子；theme=本章主题；synopsis=完整提纲（分场流程、写作思路，必填主槽，勿只写在回复里）；castIds/placeNames/forbid 可选。删已出场角色若冲突会失败。",
+		Description: "写入或更新某章完整章纲。beats=钩子条目数组（推荐，按故事顺序）；也可传 beat 文本（按行拆条）。theme=本章主题；synopsis=完整提纲（分场/写作思路，主槽）；castIds/placeNames/forbid 可选。删已出场角色若冲突会失败。",
 		Parameters: map[string]any{
-			"chapterId": str, "idx": num, "beat": str, "theme": str, "synopsis": str,
+			"chapterId": str, "idx": num, "beats": arrStr, "beat": str, "theme": str, "synopsis": str,
 			"castIds": arrStr, "placeNames": arrStr, "forbid": str,
 		},
-		IntentTags: []string{"draft"},
+		IntentTags: []string{"draft", "scenes"},
 		Run:        func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolUpsertOutline(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "list_scenes", Domain: "scenes", Risk: agenttool.RiskRead,
+		Description: "列出某章场景链（有序）。起草前可用来确认是否已有中间层。",
+		Parameters:  map[string]any{"chapterId": str, "idx": num},
+		IntentTags:  []string{"scenes", "draft", "analyze"},
+		Run:         func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolListScenes(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "upsert_scene", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "新建或更新单场场景。title 短名；summary 80–200 字具体事件（主控文槽）；beat/tension(1-5)/tags/castIds/placeNames/targetWords/status 可选。locked 场不可改除非先改 status。",
+		Parameters: map[string]any{
+			"chapterId": str, "idx": num, "sceneId": str, "id": str, "ord": num,
+			"title": str, "summary": str, "beat": str, "tension": num,
+			"tags": arrStr, "castIds": arrStr, "placeNames": arrStr, "targetWords": num, "status": str,
+		},
+		IntentTags: []string{"scenes", "draft"},
+		Run:        func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolUpsertScene(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "reorder_scenes", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "按 ids 数组重排某章场景顺序（主轴=正文序）。",
+		Parameters:  map[string]any{"chapterId": str, "idx": num, "ids": arrStr, "sceneIds": arrStr},
+		Required:    []string{"ids"},
+		IntentTags:  []string{"scenes"},
+		Run:         func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolReorderScenes(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "plan_scenes", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "根据章纲为某章整表规划场景链（替换未锁定场）。scenes=[{title,summary,beat?,tension?,tags?,castIds?,placeNames?,targetWords?},…]，建议 3–8 场，summary 要具体。有 locked 场会失败。",
+		Parameters: map[string]any{
+			"chapterId": str, "idx": num,
+			"scenes": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		},
+		Required:   []string{"scenes"},
+		IntentTags: []string{"scenes", "draft"},
+		Run:        func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolPlanScenes(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "fork_scenes", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "平行推演：提交 1–4 套场景链候选到建议队列，不改当前场景表。variants=[{label,note?,scenes:[{title,summary,beat?,tension?,tags?,castIds?,placeNames?,targetWords?}]}]。作者在故事板采用后才写库。多方案/备选必须用本工具，禁止 plan_scenes。",
+		Parameters: map[string]any{
+			"chapterId": str, "idx": num, "label": str, "note": str,
+			"variants": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"scenes":   map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		},
+		IntentTags: []string{"scenes", "draft"},
+		Run:        func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolForkScenes(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "allocate_scene_words", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "按章目标字数给各场分配 targetWords。mode=equal|tension（默认 tension）。可传 chapterWords 覆盖定调派生值。",
+		Parameters:  map[string]any{"chapterId": str, "idx": num, "mode": str, "chapterWords": num},
+		IntentTags:  []string{"scenes", "draft"},
+		Run:         func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolAllocateSceneWords(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "enrich_scene", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "AI 丰富单场 summary/beat/tags/tension（不写正文）。locked 场不可用。",
+		Parameters:  map[string]any{"chapterId": str, "idx": num, "sceneId": str, "id": str, "instruction": str},
+		Required:    []string{"sceneId"},
+		IntentTags:  []string{"scenes"},
+		Run:         func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolEnrichScene(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "bridge_scenes", Domain: "scenes", Risk: agenttool.RiskMutate,
+		Description: "在两场之间插入过渡场景（搭桥填缝）。传 afterSceneId（插在其后）或 beforeSceneId（插在其前）。",
+		Parameters:  map[string]any{"chapterId": str, "idx": num, "afterSceneId": str, "beforeSceneId": str, "instruction": str},
+		IntentTags:  []string{"scenes"},
+		Run:         func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolBridgeScenes(args)) },
+	})
+	r.Register(agenttool.Def{
+		Name: "draft_scene_body", Domain: "body", Risk: agenttool.RiskDraft,
+		Description: "只起草某一场的正文片段（待采纳；采纳时写入该场 bodyRange）。需 sceneId。",
+		Parameters:  map[string]any{"chapterId": str, "idx": num, "sceneId": str, "id": str, "instruction": str, "maxChars": num},
+		Required:    []string{"sceneId"},
+		IntentTags:  []string{"draft", "scenes"},
+		Run:         func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolDraftSceneBody(args)) },
 	})
 	r.Register(agenttool.Def{
 		Name: "get_work_setup", Domain: "setup", Risk: agenttool.RiskRead,

@@ -112,11 +112,14 @@ func matchIntent(d Def, intent string) bool {
 		return d.Domain == "cast" && d.Risk != RiskDraft
 	case "setup":
 		return d.Domain == "setup" || d.Name == "list_chapters"
+	case "scenes":
+		return d.Domain == "scenes" || d.Name == "list_chapters" || d.Name == "upsert_outline" || d.Name == "list_characters"
 	case "draft":
 		return d.Risk == RiskDraft || d.Name == "list_characters" || d.Name == "list_chapters" ||
-			d.Name == "upsert_outline" || d.Name == "analyze"
+			d.Name == "upsert_outline" || d.Name == "analyze" || d.Domain == "scenes" ||
+			d.Name == "draft_scene_body"
 	case "analyze":
-		return d.Risk == RiskRead && (d.Domain == "body" || d.Name == "list_characters" || d.Name == "list_chapters" || d.Name == "analyze" || d.Name == "get_work_setup")
+		return d.Risk == RiskRead && (d.Domain == "body" || d.Domain == "scenes" || d.Name == "list_characters" || d.Name == "list_chapters" || d.Name == "analyze" || d.Name == "get_work_setup")
 	default:
 		return false
 	}

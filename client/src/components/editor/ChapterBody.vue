@@ -17,6 +17,7 @@ const emit = defineEmits<{
   'update:body': [string]
   cite: [payload: { from: number; to: number; text: string }]
   viewport: [payload: { topOffset: number; midOffset: number; bottomOffset: number }]
+  cursor: [offset: number]
 }>()
 const host = ref<HTMLDivElement | null>(null)
 let view: EditorView | null = null
@@ -142,7 +143,10 @@ function makeState(doc: string) {
       hits.of(hitPlugin(props.labels)),
       EditorView.updateListener.of((u) => {
         if (u.docChanged && !applying) emit('update:body', u.state.doc.toString())
-        if (u.selectionSet || u.docChanged) syncCite(u.view)
+        if (u.selectionSet || u.docChanged) {
+          syncCite(u.view)
+          emit('cursor', posToRuneOffset(u.state.doc.toString(), u.state.selection.main.head))
+        }
       }),
       EditorView.domEventHandlers({
         blur: () => {

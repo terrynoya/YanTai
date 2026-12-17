@@ -25,11 +25,26 @@ function headers(json = true): HeadersInit {
 
 async function parse<T>(res: Response): Promise<T> {
   const text = await res.text()
-  const data = text ? JSON.parse(text) : null
+  let data: any = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      if (!res.ok) {
+        const message = text.trim().slice(0, 120) || `请求失败 ${res.status}`
+        noteLeaseError('HTTP', message)
+        throw new ApiError(message, 'HTTP', res.status, { raw: text })
+      }
+      throw new ApiError(`响应不是 JSON（HTTP ${res.status}）`, 'HTTP', res.status, { raw: text })
+    }
+  }
   if (!res.ok) {
     const err = data?.error
-    const code = err?.code || 'HTTP'
-    const message = err?.message || `请求失败 ${res.status}`
+    const code = (typeof err === 'object' && err?.code) || 'HTTP'
+    const message =
+      (typeof err === 'object' && err?.message) ||
+      (typeof err === 'string' ? err : '') ||
+      `请求失败 ${res.status}`
     noteLeaseError(code, message)
     throw new ApiError(message, code, res.status, data)
   }
@@ -42,6 +57,7 @@ export const api = {
     fetch(path, { method: 'POST', headers: headers(), body: body ? JSON.stringify(body) : undefined }).then(parse<T>),
   put: <T>(path: string, body?: unknown) =>
     fetch(path, { method: 'PUT', headers: headers(), body: body ? JSON.stringify(body) : undefined }).then(parse<T>),
+  delete: <T>(path: string) => fetch(path, { method: 'DELETE', headers: headers(false) }).then(parse<T>),
 }
 
 export type Work = {

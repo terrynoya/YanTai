@@ -45,6 +45,7 @@ func TestTimelinePreservesChapterEventsAndFacts(t *testing.T) {
 		var got struct {
 			Chapters []timelineChapter
 			Lanes    []timelineLane
+			Events   []timelineEvent
 		}
 		if err := json.Unmarshal(c.Response.Body(), &got); err != nil {
 			t.Fatal(err)
@@ -52,7 +53,13 @@ func TestTimelinePreservesChapterEventsAndFacts(t *testing.T) {
 		if len(got.Chapters) != 1 || len(got.Chapters[0].Events) != 3 {
 			t.Fatalf("chapters: %+v", got.Chapters)
 		}
-		for _, e := range got.Chapters[0].Events {
+		if len(got.Events) != len(got.Chapters[0].Events) {
+			t.Fatalf("matrix events: %+v", got.Events)
+		}
+		for j, e := range got.Chapters[0].Events {
+			if got.Events[j].ID != e.ID || got.Events[j].Label == "" {
+				t.Fatalf("matrix event %d does not match card: %+v", j, got.Events[j])
+			}
 			switch e.Source {
 			case "plan":
 				if e.Title != "原计划" || e.Summary != "相约" || len(e.ActorIDs) != 0 {
