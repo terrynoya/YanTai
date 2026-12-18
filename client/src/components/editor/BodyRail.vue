@@ -22,6 +22,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   jump: [node: RailNode]
+  timeline: []
   'update:collapsed': [boolean]
 }>()
 
@@ -71,6 +72,7 @@ function subline(n: RailNode) {
         {{ collapsed ? '展开' : '收起' }}
       </button>
     </div>
+    <button v-if="!collapsed" class="ghost appear-chip" style="margin: 6px" @click="emit('timeline')">展开本章时间线</button>
     <div v-if="!nodes.length" class="hint" style="padding: 8px 10px">
       {{ collapsed ? '' : '确认或起草后生成进度节点' }}
     </div>

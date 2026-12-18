@@ -54,3 +54,17 @@ func TestSpliceRunes(t *testing.T) {
 		t.Fatalf("got %q %d %d", body, start, end)
 	}
 }
+
+func TestVerifySceneRanges(t *testing.T) {
+	items := []sceneView{
+		{SceneUnit: model.SceneUnit{ID: "a", BodyEnd: 2}},
+		{SceneUnit: model.SceneUnit{ID: "b", BodyStart: 2, BodyEnd: 4}},
+		{SceneUnit: model.SceneUnit{ID: "c", BodyStart: 4, BodyEnd: 9}},
+	}
+	verifySceneRanges(items, "雨🌧改稿", []model.GenerationDraft{
+		{SceneID: "a", Content: " 雨🌧\n"}, {SceneID: "b", Content: "原稿"}, {SceneID: "c", Content: "越界"},
+	})
+	if items[0].VerifiedText != "雨🌧" || items[1].VerifiedText != "" || items[2].VerifiedText != "" {
+		t.Fatalf("unexpected verified scene ranges: %+v", items)
+	}
+}

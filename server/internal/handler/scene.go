@@ -15,6 +15,7 @@ import (
 )
 
 type sceneView struct {
+	VerifiedText string `json:"verifiedText,omitempty"`
 	model.SceneUnit
 	Tags       []string `json:"tags"`
 	CastIds    []string `json:"castIds"`
@@ -78,6 +79,25 @@ func scenesToAssemble(rows []model.SceneUnit, nameOf map[string]string) []assemb
 	return out
 }
 
+// Only expose a range when its current slice still matches an accepted scene draft.
+// A scene-chain fingerprint alone cannot detect edits to the chapter body.
+func verifySceneRanges(items []sceneView, body string, drafts []model.GenerationDraft) {
+	text := []rune(body)
+	byID := make(map[string]*sceneView)
+	for i := range items {
+		byID[items[i].ID] = &items[i]
+	}
+	for _, d := range drafts {
+		s := byID[d.SceneID]
+		if s == nil || s.BodyStart < 0 || s.BodyEnd <= s.BodyStart || s.BodyEnd > len(text) {
+			continue
+		}
+		if content := strings.TrimSpace(d.Content); content == string(text[s.BodyStart:s.BodyEnd]) {
+			s.VerifiedText = content
+		}
+	}
+}
+
 // ListScenes GET /works/:id/scenes?chapterId=
 func (a *API) ListScenes(ctx context.Context, c *app.RequestContext) {
 	work, err := a.loadWork(c.Param("id"))
@@ -99,6 +119,12 @@ func (a *API) ListScenes(ctx context.Context, c *app.RequestContext) {
 		var ch model.Chapter
 		if a.DB.First(&ch, "id = ? AND work_id = ?", chapterID, work.ID).Error == nil {
 			out["bodyFingerprint"] = ch.ScenesFingerprint
+			if string(c.Query("verifyRanges")) == "1" && fp != "" && fp == ch.ScenesFingerprint {
+				var drafts []model.GenerationDraft
+				if a.DB.Select("scene_id", "content").Where("work_id = ? AND chapter_id = ? AND scene_id <> '' AND status = ?", work.ID, chapterID, "accepted").Find(&drafts).Error == nil {
+					verifySceneRanges(items, ch.Body, drafts)
+				}
+			}
 			out["hasBody"] = strings.TrimSpace(ch.Body) != ""
 			out["stale"] = strings.TrimSpace(ch.Body) != "" && ch.ScenesFingerprint != "" && fp != "" && ch.ScenesFingerprint != fp
 		}

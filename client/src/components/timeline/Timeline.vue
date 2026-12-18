@@ -7,6 +7,7 @@ import { useWorkStore } from '../../stores/work'
 
 type Beat = { chapterId: string; count: number; facts: string[] | null }
 type Lane = { characterId: string; name: string; beats: Beat[] }
+import TimelineReader from './TimelineReader.vue'
 import CharacterTrail from './CharacterTrail.vue'
 import ThreadBoard from './ThreadBoard.vue'
 import PlanMove from './PlanMove.vue'
@@ -28,17 +29,21 @@ type Proposal = { id: string; kind: string; status: string; text: string; chapte
 const agent = useAgentStore()
 const proposals = ref<Proposal[]>([])
 const busy = ref('')
-const modes = { cards: '卡片', people: '人物', threads: '伏笔', matrix: '矩阵' }
-const mode = ref<keyof typeof modes>('cards')
+const props = defineProps<{ dirty: (id: string) => boolean }>()
+const reader = ref<InstanceType<typeof TimelineReader>>()
+const browsing = ref('')
+const reading = ref<{ id: string; offset: number; eventId?: string }>()
+const modes = { outline: '更多视图', cards: '横向卡片', lanes: '泳道对照', people: '人物', threads: '伏笔', matrix: '矩阵' }
+const mode = ref<keyof typeof modes>('outline')
 const matrix = computed(() => mode.value === 'matrix')
-const dual = computed(() => mode.value === 'cards' || mode.value === 'people')
+const dual = computed(() => mode.value === 'outline' || mode.value === 'lanes' || mode.value === 'cards' || mode.value === 'people')
 const subview = ref<{ focusCurrent: () => void }>()
 const undo = ref<{ id: string; label: string }>()
 const moving = ref<{ event: TimelineEvent; chapterId?: string; ord?: number; target?: TimelineEvent }>()
 const dragging = ref('')
 const over = ref('')
 const axis = ref('chapter')
-const storyMode = computed(() => dual.value && axis.value === 'story')
+const storyMode = computed(() => mode.value === 'lanes' || (dual.value && axis.value === 'story' && !(mode.value === 'outline' && browsing.value)))
 const revision = ref('')
 const editor = ref<{ event?: TimelineEvent; chapterId: string; evidence?: Evidence }>()
 const selected = ref('')
@@ -51,6 +56,7 @@ const emit = defineEmits<{
   changed: []
   jump: [characterId: string, chapterId: string]
   openChapter: [chapterId: string]
+  read: [id: string, start?: number, quote?: string, resume?: boolean]
 }>()
 const lanes = ref<Lane[]>([])
 const cols = ref<Col[]>([])
@@ -95,7 +101,10 @@ async function load() {
     proposals.value = res.proposals || []
     proposalCount.value = res.proposalCount || 0
   } catch (e: any) {
-    if (seq === request) err.value = e.message || String(e)
+    if (seq === request) {
+      err.value = '事件加载失败 · ' + (e.message || String(e))
+      revision.value = ''
+    }
   } finally {
     if (seq === request) loading.value = false
   }
@@ -218,7 +227,10 @@ const names = computed(
   () => new Map(work.characters.filter((c) => c.status !== 'ignored').map((c) => [c.id, c.name])),
 )
 const chapters = computed(() => {
-  const items = cols.value.map((c) => ({
+  const data: Col[] = cols.value.length ? cols.value : (work.bundle?.chapters || []).map(c => ({
+    id: c.id, idx:c.idx, title:c.title, summary:c.summary || '', status:c.status, events:[]
+  }))
+  const items = data.map((c) => ({
     ...c,
     events: (c.events || []).map((e) => ({
       ...e,
@@ -422,11 +434,15 @@ async function refreshThreads() {
   emit('changed')
 }
 function goCurrent() {
+  if (mode.value === 'outline' && browsing.value && work.chapter && browsing.value !== work.chapter.id) {
+    enter(work.chapter.id)
+    return
+  }
   const current = work.chapter?.id
   const here = storyMode.value
     ? ordered.value.some((e) => e.chapterId === current)
     : visible.value.some((c) => c.id === current)
-  if (!here && filtered.value) {
+  if ((!here || (mode.value === 'outline' && browsing.value && !ordered.value.some(e => e.chapterId === current && !derived(e)))) && filtered.value) {
     const prev = [query.value, source.value] as const
     const filters = [person.value, place.value, linesFilter.value] as const
     resetFilters()
@@ -438,6 +454,10 @@ function goCurrent() {
       linesFilter.value = filters[2]
       restore.value = null
     }
+  }
+  if (mode.value === 'outline') {
+    void nextTick(() => reader.value?.locate(current || ''))
+    return
   }
   if (subview.value) {
     void nextTick(() => subview.value?.focusCurrent())
@@ -454,11 +474,55 @@ function edit(e: TimelineEvent) {
 }
 async function fromSelection(chapterId: string, evidence: Evidence) {
   revision.value = ''
+  if (browsing.value && browsing.value !== chapterId) enter(chapterId)
   work.midView = 'timeline'
   await nextTick()
   editor.value = { chapterId, evidence }
 }
-defineExpose({ fromSelection })
+function filters() {
+  return { query: query.value, source: source.value, person: person.value, place: place.value, lines: linesFilter.value }
+}
+let bookFilters: ReturnType<typeof filters> | undefined
+function enter(id: string, eventId = '') {
+  if (!id) return
+  const same = id === browsing.value
+  if (!browsing.value) bookFilters = filters()
+  resetFilters()
+  mode.value = 'outline'
+  browsing.value = id
+  selected.value = eventId
+  if (same) void nextTick(() => reader.value?.locate(id, eventId, !!reading.value))
+}
+function book() {
+  mode.value = 'outline'
+  browsing.value = ''
+  reading.value = undefined
+  if (bookFilters) {
+    query.value = bookFilters.query
+    source.value = bookFilters.source
+    person.value = bookFilters.person
+    place.value = bookFilters.place
+    linesFilter.value = bookFilters.lines
+    bookFilters = undefined
+  }
+}
+function fromRail(id: string, offset: number, eventId?: string) {
+  reading.value = { id, offset, eventId }
+  work.midView = 'timeline'
+  enter(id, eventId)
+}
+watch(reading, (entry, _, onCleanup) => {
+  if (!entry) return
+  onCleanup(watch(() => work.bundle?.chapters.find(c => c.id === entry.id)?.body, () => {
+    reading.value = undefined
+  }))
+})
+function switchView(next: keyof typeof modes) {
+  mode.value = next
+  if (next === 'lanes') axis.value = 'story'
+  if (next === 'cards') axis.value = 'chapter'
+}
+defineExpose({ fromSelection, fromRail })
 async function saved(id: string) {
   const removed = selected.value
   editor.value = undefined
@@ -476,12 +540,12 @@ async function saved(id: string) {
     if (current && cited.value.has('event:' + id)) citeEvent(current)
   }
   if (id && !ordered.value.some((e) => e.id === id)) resetFilters()
-  void locate()
+  if (reader.value && id) reader.value.locate(eventById.value.get(id)?.chapterId || '', id)
+  else void locate()
 }
 function jumpEvidence(id: string, evidence?: Evidence) {
   editor.value = undefined
-  emit('openChapter', id)
-  if (evidence) work.jumpTo(id, [evidence.quote], evidence.start)
+  emit('read', id, evidence?.start, evidence?.quote)
 }
 function escape(e: KeyboardEvent) {
   if (!editor.value && !moving.value && e.key === 'Escape') full.value = false
@@ -501,7 +565,8 @@ watch(
     request++
     moving.value = undefined
     undo.value = undefined
-    mode.value = 'cards'
+    bookFilters = undefined
+    book()
     editor.value = undefined
     selected.value = ''
     revision.value = ''
@@ -531,7 +596,14 @@ watch(
       full.value = false
       return
     }
+    const first = !cols.value.length
     await load()
+    if (work.midView !== 'timeline') return
+    if (mode.value === 'outline') {
+      if (first && !browsing.value && !filtered.value && !selected.value)
+        void nextTick(() => reader.value?.locate(work.chapter?.id || ''))
+      return
+    }
     if (selected.value) void locate()
     else goCurrent()
   },
@@ -552,22 +624,17 @@ watch([query, person, place, linesFilter, source], () => {
   <div class="timeline" :class="{ full }">
     <div class="tools">
       <strong>剧情时间线</strong>
-      <button
-        v-for="(label, key) in modes"
-        :key="key"
-        :class="{ ghost: mode !== key }"
-        :aria-pressed="mode === key"
-        @click="mode = key"
-      >
-        {{ label }}
-      </button>
-      <select v-if="dual" v-model="axis" aria-label="排列顺序">
+      <button :aria-pressed="!browsing && mode === 'outline'" :class="{ ghost: !!browsing || mode !== 'outline' }" @click="book">全书</button>
+      <button :aria-pressed="!!browsing && mode === 'outline'" :class="{ ghost: !browsing || mode !== 'outline' }" :disabled="!work.chapter"
+        @click="work.chapter && enter(work.chapter.id, eventById.get(selected)?.chapterId === work.chapter.id ? selected : '')">本章</button>
+      <select aria-label="更多视图" :value="mode" @change="switchView(($event.target as HTMLSelectElement).value as keyof typeof modes)">
+        <option v-for="(label,key) in modes" :key="key" :value="key">{{ label }}</option>
+      </select>
+      <select v-if="dual && mode !== 'lanes' && !(browsing && mode === 'outline')" v-model="axis" aria-label="排列顺序">
         <option value="chapter">章节顺序</option>
         <option value="story">故事时间</option>
       </select>
-      <span class="hint">{{
-        storyMode ? ordered.length + ' 个事件' : visible.length + ' / ' + cols.length + ' 章'
-      }}</span>
+      <span class="hint">{{ mode === 'outline' && browsing ? '正文顺序' : visible.length + ' / ' + chapters.length + ' 章' }}</span>
       <button
         v-if="undo"
         class="ghost"
@@ -577,7 +644,7 @@ watch([query, person, place, linesFilter, source], () => {
       >
         ↶ 撤销
       </button>
-      <button :disabled="loading || !work.chapter || !revision" @click="editor = { chapterId: work.chapter!.id }">
+      <button :disabled="loading || !work.chapter || !revision" @click="editor = { chapterId: (mode === 'outline' && browsing) || work.chapter!.id }">
         ＋ 事件
       </button>
       <button class="ghost" :disabled="!cols.length" @click="goCurrent">定位当前章</button>
@@ -665,12 +732,22 @@ watch([query, person, place, linesFilter, source], () => {
       </form>
     </details>
     <p v-if="err" class="err">{{ err }} <button @click="load">重试</button></p>
+    <span v-if="mode === 'outline' && loading && !cols.length" class="hint">正在加载事件…</span>
+    <TimelineReader v-if="mode === 'outline'" ref="reader" :key="work.bundle?.id"
+      :chapters="chapters" :visible="visible" :filtered="filtered" :matches="matches"
+      :chapter-id="browsing" :story="storyMode" :dirty="props.dirty" :names="names" :threads="threads"
+      :when="when" :selected="selected" :reading="reading" :ready="!!revision && !loading"
+      @select="selected = $event" @enter="enter" @book="book" @clear="resetFilters"
+      @open="(id,start,quote,resume) => emit('read', id,start,quote,resume)"
+      @storyboard="id => { work.chapterId = id; work.midView = 'storyboard' }"
+      @edit="edit" @cite="citeEvent" @add="id => editor = { chapterId:id }"
+      @move="event => moving = { event }" @threads="switchView('threads')" />
     <p v-else-if="loading && !cols.length">正在加载时间线…</p>
     <p v-else-if="!cols.length">还没有章节。先写或导入一章。</p>
     <CharacterTrail
       v-else-if="mode === 'people'"
       ref="subview"
-      :events="ordered"
+      :events="browsing ? ordered.filter(e => e.chapterId === browsing) : ordered"
       :all="events"
       :story-axis="storyMode"
       :revision="revision"
@@ -786,11 +863,11 @@ watch([query, person, place, linesFilter, source], () => {
         </thead>
         <tbody>
           <tr class="lane-group">
-            <th class="lane-name lane-head" :visiblepan="visible.length + 1">人</th>
+            <th class="lane-name lane-head" :colspan="visible.length + 1">人</th>
           </tr>
           <tr v-if="!lanes.length">
             <th class="lane-name">—</th>
-            <td :visiblepan="visible.length" class="hint">
+            <td :colspan="visible.length" class="hint">
               <template v-if="hasDraftBody">有正文时会扫描出场；若仍为空，检查角色名是否写进正文。</template>
               <template v-else>写正文或导入后，出场会按章显示在这里。</template>
             </td>
@@ -811,11 +888,11 @@ watch([query, person, place, linesFilter, source], () => {
           </tr>
 
           <tr class="lane-group">
-            <th class="lane-name lane-head" :visiblepan="visible.length + 1">地</th>
+            <th class="lane-name lane-head" :colspan="visible.length + 1">地</th>
           </tr>
           <tr v-if="!places.length">
             <th class="lane-name">—</th>
-            <td :visiblepan="visible.length" class="hint">
+            <td :colspan="visible.length" class="hint">
               <template v-if="hasConfirmed">已确认章若仍无地点，可能被噪声过滤或正文未出现地名。</template>
               <template v-else>确认一章后才会抽出地点（草稿章不自动进地泳道）。</template>
             </td>
@@ -840,14 +917,14 @@ watch([query, person, place, linesFilter, source], () => {
           </tr>
 
           <tr class="lane-group">
-            <th class="lane-name lane-head" :visiblepan="visible.length + 1">
+            <th class="lane-name lane-head" :colspan="visible.length + 1">
               事
               <small v-if="eventRows.length" class="lane-count">{{ eventRows.length }}</small>
             </th>
           </tr>
           <tr v-if="!eventRows.length">
             <th class="lane-name">—</th>
-            <td :visiblepan="visible.length" class="hint">
+            <td :colspan="visible.length" class="hint">
               章纲保存会产生「计划」事件；确认章后沉淀确认事件。灰底为计划，未写入正文事实。
             </td>
           </tr>
@@ -984,6 +1061,7 @@ watch([query, person, place, linesFilter, source], () => {
     <EventEditor
       v-if="editor && revision"
       v-bind="editor"
+      :dirty="props.dirty"
       :events="events"
       :lines="lines"
       :places="placeNames"

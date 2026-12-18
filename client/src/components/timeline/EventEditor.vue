@@ -5,6 +5,7 @@ import { useWorkStore } from '../../stores/work'
 import { fields, derived, emptyTime, plan, type TimelineEvent, type Evidence, type Story } from './story'
 
 const props = defineProps<{
+  dirty: (id: string) => boolean
   event?: TimelineEvent
   chapterId: string
   evidence?: Evidence
@@ -90,7 +91,7 @@ const linked = computed(() =>
 const evidenceValid = computed(() => {
   const ev = story.evidence
   return (
-    ev &&
+    ev && !props.dirty(draft.chapterId) &&
     !(original?.evidenceState === 'stale' && ev.hash) &&
     Array.from(chapter.value?.body || '')
       .slice(ev.start, ev.start + Array.from(ev.quote).length)
@@ -119,11 +120,24 @@ watch(
   },
 )
 
+const occurrence = ref<number>()
+watch([quote, () => chapter.value?.body, () => draft.chapterId], () => { occurrence.value = undefined })
+watch(occurrence, () => { preview.value = undefined })
+const occurrences = computed(() => {
+  const body = chapter.value?.body || ''
+  const q = quote.value
+  const items: { index: number; context: string }[] = []
+  if (!q.trim() || (evidenceValid.value && story.evidence?.quote === q)) return items
+  for (let i = body.indexOf(q); i >= 0 && items.length < 51; i = body.indexOf(q, i + 1))
+    items.push({ index:i, context: body.slice(Math.max(0, i - 16), i + q.length + 16) })
+  return items
+})
 function bindQuote() {
   const body = chapter.value?.body || ''
-  const i = body.indexOf(quote.value)
+  if (props.dirty(draft.chapterId)) throw Error('请保存正文后再绑定原文')
+  const i = occurrence.value ?? body.indexOf(quote.value)
   if (i < 0 || !quote.value.trim()) throw Error('未找到这段原文，请核对章节和文字')
-  if (i !== body.lastIndexOf(quote.value)) throw Error('原文重复，请多选一些上下文')
+  if (occurrences.value.length > 1 && occurrence.value == null) throw Error('原文重复，请选择具体位置')
   return { start: Array.from(body.slice(0, i)).length, quote: quote.value, hash: '' }
 }
 
@@ -432,6 +446,15 @@ function close() {
               >原文证据
               <textarea v-model="quote" rows="3" placeholder="粘贴本章原文，唯一匹配后绑定"></textarea>
             </label>
+            <div v-if="occurrences.length && !dirty(draft.chapterId)">
+              <small>{{ occurrences.length > 50 ? '匹配过多，请补充上下文' : '请核对原文位置，预览并确认后绑定' }}</small>
+              <template v-if="occurrences.length <= 50">
+                <label v-for="(item,i) in occurrences" :key="item.index">
+                  <input v-if="occurrences.length > 1" v-model="occurrence" type="radio" :value="item.index">
+                  第 {{ i+1 }} 处 · {{ item.context }}
+                </label>
+              </template>
+            </div>
             <p v-if="story.evidence && !evidenceValid" class="warn">
               原文已变化，请核对后重新绑定。清空可解除关联。
             </p>

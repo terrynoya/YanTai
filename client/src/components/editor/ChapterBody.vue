@@ -5,6 +5,7 @@ import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/sea
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { bodyOffset } from '../timeline/chapterNodes'
 import { splitHits } from '../../highlight'
 
 const props = defineProps<{
@@ -115,7 +116,9 @@ function syncCite(v: EditorView) {
 function makeEvent() {
   if (!view) return
   const { from, text } = citeBtn.value
-  emit('event', { start: posToRuneOffset(view.state.doc.toString(), from), quote: text, hash: '' })
+  const start = bodyOffset(props.body, posToRuneOffset(view.state.doc.toString(), from))
+  const end = bodyOffset(props.body, posToRuneOffset(view.state.doc.toString(), from + text.length))
+  emit('event', { start, quote: Array.from(props.body).slice(start, end).join(''), hash: '' })
   hideCite()
 }
 
@@ -218,7 +221,7 @@ function firstHit(doc: string, labels: string[]) {
   return -1
 }
 
-function scrollHit() {
+function scrollHit(quote = '', resume = false) {
   if (!view) return
   const doc = view.state.doc.toString()
   let pos = -1
@@ -229,9 +232,14 @@ function scrollHit() {
   }
   if (pos < 0) return
   noteExternalJump()
+  if (quote) view.focus()
+  const size = quote.length || ((doc.codePointAt(pos) || 0) > 0xffff ? 2 : 1)
+  const scroll = resume
+    ? EditorView.scrollIntoView(pos, { y: 'start', yMargin: Math.round(view.scrollDOM.clientHeight * 0.35) })
+    : EditorView.scrollIntoView(pos, { y: 'center' })
   view.dispatch({
-    selection: { anchor: pos, head: Math.min(pos + 1, doc.length) },
-    effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+    selection: { anchor: pos, head: Math.min(pos + size, doc.length) },
+    effects: scroll,
   })
 }
 
@@ -250,7 +258,17 @@ onBeforeUnmount(() => {
   view = null
 })
 
-defineExpose({ noteExternalJump })
+function readingPosition() {
+  if (!view) return
+  return { top: view.scrollDOM.scrollTop, width: view.scrollDOM.clientWidth }
+}
+function resumeReading(position: { top: number; width: number }) {
+  if (view && view.scrollDOM.clientWidth === position.width) {
+    noteExternalJump()
+    view.scrollDOM.scrollTop = position.top
+  }
+}
+defineExpose({ noteExternalJump, scrollHit, readingPosition, resumeReading })
 
 watch(
   () => props.body,

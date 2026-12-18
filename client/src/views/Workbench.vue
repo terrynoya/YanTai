@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Character, type Chapter, type ChapterVersion, type DiffSpan, type ImportJob, type Page } from '../api'
 import AgentPane from '../components/agent/AgentPane.vue'
 import RelationCanvas from '../components/canvas/RelationCanvas.vue'
+import { bodyOffset, editorOffset } from '../components/timeline/chapterNodes'
 import BodyRail, { type RailNode } from '../components/editor/BodyRail.vue'
 import ChapterBody from '../components/editor/ChapterBody.vue'
 import ReadMode from '../components/editor/ReadMode.vue'
@@ -84,7 +85,46 @@ const railNodes = ref<RailNode[]>([])
 const railActiveId = ref('')
 const railCollapsed = ref(false)
 const timelineRef = ref<InstanceType<typeof Timeline> | null>(null)
-const bodyRef = ref<{ noteExternalJump?: () => void } | null>(null)
+const bodyRef = ref<InstanceType<typeof ChapterBody> | null>(null)
+const readingOffset = ref(0)
+const returnTimeline = ref('')
+let savedPosition: { id: string; top: number; width: number } | undefined
+watch(() => work.chapter?.id, () => { readingOffset.value = 0; returnTimeline.value = '' }, { flush:'sync' })
+function dirtyChapter(id: string) {
+  const c = work.bundle?.chapters.find(ch => ch.id === id)
+  return !!c && originalBodies.has(c) && originalBodies.get(c) !== c.body
+}
+function expandTimeline() {
+  const c = work.chapter
+  if (!c) return
+  const offset = bodyOffset(c.body, readingOffset.value)
+  const position = bodyRef.value?.readingPosition()
+  savedPosition = position && { ...position, id: c.id }
+  const node = railNodes.value.find(n => n.id === railActiveId.value && n.kind === 'event' &&
+    n.offsetQuality === 'exact' && n.offset === offset)
+  timelineRef.value?.fromRail(c.id, offset, node?.id.slice(3))
+}
+async function readTimeline(id: string, start?: number, quote?: string, resume = false) {
+  const c = work.bundle?.chapters.find(ch => ch.id === id)
+  if (!c) return
+  selectChapter(id, {openWrite: true})
+  work.readMode = false
+  returnTimeline.value = id
+  if (start == null) return
+  const offset = editorOffset(c.body, start)
+  readingOffset.value = offset
+  work.highlightOffset = offset
+  await nextTick()
+  requestAnimationFrame(() => {
+    const atTarget = () => work.midView === 'write' && work.chapter?.id === id && work.highlightOffset === offset
+    if (!atTarget()) return
+    bodyRef.value?.scrollHit(quote?.replace(/\r\n?/g, '\n'), resume)
+    const position = savedPosition
+    if (resume && position?.id === id) requestAnimationFrame(() => {
+      if (atTarget()) bodyRef.value?.resumeReading(position)
+    })
+  })
+}
 
 onMounted(async () => {
   try {
@@ -153,7 +193,9 @@ async function createSelectionEvent(payload: { start: number; quote: string; has
   }
 }
 
+let railRequest = 0
 async function loadRail() {
+  const request = ++railRequest
   if (!work.chapter) {
     railNodes.value = []
     railActiveId.value = ''
@@ -161,12 +203,13 @@ async function loadRail() {
   }
   try {
     const res = await api.get<{ nodes: RailNode[] }>(`/api/v1/chapters/${work.chapter.id}/rail`)
+    if (request !== railRequest) return
     railNodes.value = res.nodes || []
     if (!railNodes.value.some((n) => n.id === railActiveId.value)) {
       railActiveId.value = railNodes.value[0]?.id || ''
     }
   } catch {
-    railNodes.value = []
+    if (request === railRequest) railNodes.value = []
   }
 }
 
@@ -185,6 +228,8 @@ function nearestRailId(midOffset: number) {
 }
 
 function onBodyViewport(payload: { midOffset: number }) {
+  if (work.midView !== 'write') return
+  readingOffset.value = payload.midOffset
   const id = nearestRailId(payload.midOffset)
   if (id) railActiveId.value = id
 }
@@ -194,6 +239,7 @@ function jumpRail(node: RailNode) {
   showDiff.value = false
   work.highlightOffset = node.offset
   work.highlightLabels = node.actors?.length ? node.actors : node.title ? [node.title] : []
+  readingOffset.value = node.offset
   railActiveId.value = node.id
 }
 
@@ -751,7 +797,7 @@ async function loadOverview() {
         <span class="hint" v-else-if="work.midView === 'cast'">点角色聚光故事板 · 出场跳转 · 不必滚左栏</span>
         <span class="hint" v-else-if="work.midView === 'structure'">章纲 + 场景链 · 少字控多字 · 聚光同步高亮</span>
         <span class="hint" v-else-if="work.midView === 'storyboard'">左→右 = 正文序 · 点出场芯片聚光 · 与章纲共数据</span>
-        <span class="hint" v-else-if="work.midView === 'timeline'">点人物跳正文 · 矩阵内点地点或事件引用并开章</span>
+        <span class="hint" v-else-if="work.midView === 'timeline'">全书看章节 · 本章按原文顺序浏览</span>
         <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ work.readMode ? ' · 阅读' : locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
         <div v-if="work.bundle.chapters.length > 1" class="ch-switch" title="切换当前章（章纲 / 故事板 / 时间线跟着换）">
           <button
@@ -832,7 +878,7 @@ async function loadOverview() {
       />
       <ChapterStructure v-show="work.midView === 'structure'" />
       <SceneStoryboard v-show="work.midView === 'storyboard'" />
-      <Timeline ref="timelineRef" @changed="loadOverview"
+      <Timeline ref="timelineRef" :dirty="dirtyChapter" @read="readTimeline" @changed="loadOverview"
         v-show="work.midView === 'timeline'"
         @jump="(cid, chapterId) => { const ch = work.characters.find((x) => x.id === cid); if (ch) jumpChar(ch, chapterId) }"
         @open-chapter="(chapterId) => selectChapter(chapterId, { openWrite: true })"
@@ -854,6 +900,8 @@ async function loadOverview() {
         />
         <div v-else-if="work.chapter" class="write-with-rail">
           <div class="write-main">
+            <button v-if="returnTimeline === work.chapter.id" class="ghost appear-chip"
+              @click="showTimeline">← 返回时间线</button>
             <ChapterBody
               :key="work.chapter.id"
               ref="bodyRef"
@@ -876,7 +924,7 @@ async function loadOverview() {
             v-model:collapsed="railCollapsed"
             :nodes="railNodes"
             :active-id="railActiveId"
-            @jump="jumpRail"
+            @jump="jumpRail" @timeline="expandTimeline"
           />
         </div>
       </section>
