@@ -217,6 +217,7 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 	}
 	var facts []assemble.Fact
 	if chapterPtr != nil {
+		facts = append(facts, a.storyPrompt(chapter, nameOf)...)
 		for _, row := range a.ledgerForPrompt(work.ID, chapter.Idx, citedIDs) {
 			label := nameOf[row.CharacterID]
 			if row.Field == "place" {

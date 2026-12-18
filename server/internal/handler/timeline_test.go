@@ -38,10 +38,21 @@ func TestTimelinePreservesChapterEventsAndFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := a.RepairTimeline(); err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := database.Raw("SELECT total_changes()").Scan(&before).Error; err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
 		c := app.NewContext(1)
 		c.Params = param.Params{{Key: "id", Value: "w"}}
 		a.GetTimeline(context.Background(), c)
+		var after int64
+		if err := database.Raw("SELECT total_changes()").Scan(&after).Error; err != nil || after != before {
+			t.Fatalf("GET wrote to database: %d -> %d, %v", before, after, err)
+		}
 		var got struct {
 			Chapters []timelineChapter
 			Lanes    []timelineLane

@@ -205,7 +205,7 @@ func (a *API) syncPlanEvent(o model.ChapterOutline) {
 	}
 	now := time.Now()
 	var ev model.Event
-	err := a.DB.Where("work_id = ? AND chapter_id = ? AND source = ?", o.WorkID, o.ChapterID, "plan").First(&ev).Error
+	err := a.DB.Where("work_id = ? AND origin_key = ?", o.WorkID, "plan/"+o.ChapterID).First(&ev).Error
 	title := o.Title
 	if title == "" {
 		title = "第" + itoa(o.Idx) + "章计划"
@@ -213,7 +213,7 @@ func (a *API) syncPlanEvent(o model.ChapterOutline) {
 	if err != nil {
 		_ = a.DB.Create(&model.Event{
 			ID: id.New(), WorkID: o.WorkID, ChapterID: o.ChapterID, Idx: o.Idx,
-			Title: title, Summary: sum, Source: "plan", CreatedAt: now, UpdatedAt: now,
+			Title: title, Summary: sum, Source: "plan", OriginKey: "plan/" + o.ChapterID, CreatedAt: now, UpdatedAt: now,
 		}).Error
 		return
 	}

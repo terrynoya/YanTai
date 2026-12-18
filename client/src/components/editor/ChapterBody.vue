@@ -9,12 +9,14 @@ import { splitHits } from '../../highlight'
 
 const props = defineProps<{
   body: string
+  dirty?: boolean
   locked: boolean
   labels: string[]
   scrollOffset?: number | null
 }>()
 const emit = defineEmits<{
   'update:body': [string]
+  event: [payload: { start: number; quote: string; hash: string }]
   cite: [payload: { from: number; to: number; text: string }]
   viewport: [payload: { topOffset: number; midOffset: number; bottomOffset: number }]
   cursor: [offset: number]
@@ -102,12 +104,19 @@ function syncCite(v: EditorView) {
   }
   citeBtn.value = {
     show: true,
-    top: start.top - wrap.top - 36,
-    left: Math.min(Math.max(8, start.left - wrap.left), wrap.width - 100),
+    top: start.top - wrap.top < 40 ? start.bottom - wrap.top + 4 : start.top - wrap.top - 40,
+    left: Math.min(Math.max(8, start.left - wrap.left), wrap.width - 275),
     from: sel.from,
     to: sel.to,
     text,
   }
+}
+
+function makeEvent() {
+  if (!view) return
+  const { from, text } = citeBtn.value
+  emit('event', { start: posToRuneOffset(view.state.doc.toString(), from), quote: text, hash: '' })
+  hideCite()
 }
 
 function citeSelection() {
@@ -277,16 +286,10 @@ watch(
 
 <template>
   <div class="cm-wrap">
-    <button
-      v-if="citeBtn.show"
-      class="cite-float"
-      type="button"
-      :style="{ top: citeBtn.top + 'px', left: citeBtn.left + 'px' }"
-      @mousedown.prevent
-      @click="citeSelection"
-    >
-      加入引用
-    </button>
+    <div v-if="citeBtn.show" class="cite-float" :style="{ top: citeBtn.top + 'px', left: citeBtn.left + 'px' }" @mousedown.prevent>
+      <button type="button" @click="citeSelection">加入引用</button>
+      <button type="button" @click="makeEvent">{{ dirty ? '保存草稿并创建事件' : '创建事件' }}</button>
+    </div>
     <div ref="host" class="editor-scroll cm-host" />
   </div>
 </template>

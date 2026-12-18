@@ -58,8 +58,13 @@ func (a *API) GetOverview(ctx context.Context, c *app.RequestContext) {
 	a.DB.Model(&model.Location{}).Where("work_id = ?", work.ID).Count(&locCount)
 	a.DB.Model(&model.Event{}).Where("work_id = ?", work.ID).Count(&eventCount)
 
+	allThreads, _ := timelineThreads(a.DB, work.ID, chapters)
 	var threads []model.NarrativeThread
-	a.DB.Where("work_id = ? AND status = ?", work.ID, "open").Find(&threads)
+	for _, t := range allThreads {
+		if t.Status == "open" {
+			threads = append(threads, t)
+		}
+	}
 	openThreads, dueNow, overdue := len(threads), 0, 0
 	writingIdx := 0
 	for _, ch := range chapters {

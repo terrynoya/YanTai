@@ -374,9 +374,13 @@ func (a *API) bundle(w model.Work) (workBundle, error) {
 		locName[l.ID] = l.Name
 	}
 	for _, e := range events {
+		place := locName[e.LocationID]
+		if e.Story.Place != "" {
+			place = e.Story.Place
+		}
 		out.Events = append(out.Events, eventView{
 			ID: e.ID, ChapterID: e.ChapterID, Idx: e.Idx, Title: e.Title,
-			Summary: e.Summary, LocationID: e.LocationID, Place: locName[e.LocationID], Source: e.Source,
+			Summary: e.Summary, LocationID: e.LocationID, Place: place, Source: e.Source,
 		})
 	}
 	return out, nil

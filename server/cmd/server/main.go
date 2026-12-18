@@ -27,6 +27,9 @@ func main() {
 	)
 	api := handler.New(gdb, cfg)
 	api.SeedDevWork()
+	if err := api.RepairTimeline(); err != nil {
+		log.Fatalf("timeline migration: %v", err)
+	}
 	h.Use(mw.CORS())
 	h.Use(mw.DevAuth(cfg.DevToken))
 	h.Use(api.LeaseGuard())
@@ -45,6 +48,13 @@ func main() {
 	v1.POST("/works/:id/lease", api.TakeLease)
 	v1.GET("/works/:id/review", api.GetReview)
 	v1.GET("/works/:id/timeline", api.GetTimeline)
+	v1.GET("/works/:id/timeline/state", api.TimelineState)
+	v1.POST("/works/:id/timeline/changes/:change/undo", api.UndoTimeline)
+	v1.POST("/threads/:id/detach", api.DetachThreadPoint)
+	v1.POST("/threads/:id/mention", api.MentionThread)
+	v1.POST("/threads/:id/reopen", api.ReopenThread)
+	v1.POST("/works/:id/timeline/changes/preview", api.PreviewTimeline)
+	v1.POST("/works/:id/timeline/changes", api.ChangeTimeline)
 	v1.GET("/works/:id/search", api.SearchWork)
 	v1.GET("/works/:id/overview", api.GetOverview)
 	v1.POST("/works/:id/manifest", api.PreviewManifest)

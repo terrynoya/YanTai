@@ -134,17 +134,71 @@ type Location struct {
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+type StoryTime struct {
+	Mode   string `json:"mode"`
+	Raw    string `json:"raw"`
+	Clock  string `json:"clock"`
+	Start  *int64 `json:"start"`
+	End    *int64 `json:"end"`
+	Anchor string `json:"anchor"`
+	Delta  int64  `json:"delta"`
+}
+
+type StoryEvidence struct {
+	Start int    `json:"start"`
+	Quote string `json:"quote"`
+	Hash  string `json:"hash"`
+}
+
+type StoryFact struct {
+	CharacterID string `json:"characterId"`
+	Field       string `json:"field"`
+	Subject     string `json:"subject"`
+	Value       string `json:"value"`
+}
+
+type StoryDetail struct {
+	Mentions   []string       `json:"mentions,omitempty"`
+	Facts      []StoryFact    `json:"facts,omitempty"`
+	Time       StoryTime      `json:"time"`
+	Line       string         `json:"line"`
+	Cross      []string       `json:"cross"`
+	Place      string         `json:"place"`
+	Cause      string         `json:"cause"`
+	Result     string         `json:"result"`
+	Evidence   *StoryEvidence `json:"evidence,omitempty"`
+	Matches    []string       `json:"matches"`
+	MatchState string         `json:"matchState"`
+}
+
+type TimelineChange struct {
+	Sequence   int64 `gorm:"default:0;index"`
+	ResultHash string
+	UndoOf     string
+	Label      string
+	WorkID     string `gorm:"primaryKey"`
+	RequestID  string `gorm:"primaryKey"`
+	Digest     string
+	EventID    string
+	Before     string
+	After      string
+	CreatedAt  time.Time
+}
+
 type Event struct {
-	ID         string    `gorm:"primaryKey;size:36" json:"id"`
-	WorkID     string    `gorm:"size:36;index;not null" json:"workId"`
-	ChapterID  string    `gorm:"size:36;index;not null" json:"chapterId"`
-	Idx        int       `json:"idx"`
-	Title      string    `gorm:"size:200;not null" json:"title"`
-	Summary    string    `gorm:"type:text" json:"summary"`
-	LocationID string    `gorm:"size:36" json:"locationId"`
-	Source     string    `gorm:"size:32" json:"source"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	OriginKey    string      `gorm:"default:''" json:"originKey,omitempty"`
+	NarrativeOrd int         `gorm:"default:0" json:"ord"`
+	Story        StoryDetail `gorm:"serializer:json;type:text" json:"story"`
+	ID           string      `gorm:"primaryKey;size:36" json:"id"`
+	WorkID       string      `gorm:"size:36;index;not null" json:"workId"`
+	ChapterID    string      `gorm:"size:36;index;not null" json:"chapterId"`
+	Idx          int         `json:"idx"`
+	Title        string      `gorm:"size:200;not null" json:"title"`
+	Summary      string      `gorm:"type:text" json:"summary"`
+	LocationID   string      `gorm:"size:36" json:"locationId"`
+	Source       string      `gorm:"size:32" json:"source"`
+	CreatedAt    time.Time   `json:"createdAt"`
+	UpdatedAt    time.Time   `json:"updatedAt"`
 }
 
 type EventCharacter struct {
@@ -166,15 +220,27 @@ type StateLedger struct {
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+type ThreadPoint struct {
+	Kind      string `json:"kind"`
+	ChapterID string `json:"chapterId"`
+	EventID   string `json:"eventId,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Inactive  bool   `json:"inactive,omitempty"`
+}
+
 type NarrativeThread struct {
-	ID             string    `gorm:"primaryKey;size:36" json:"id"`
-	WorkID         string    `gorm:"size:36;index;not null" json:"workId"`
-	Title          string    `gorm:"size:200;not null" json:"title"`
-	Kind           string    `gorm:"size:32" json:"kind"`
-	PlantedChapter int       `json:"plantedChapter"`
-	DueChapter     int       `json:"dueChapter"`
-	Status         string    `gorm:"size:32" json:"status"`
-	CreatedAt      time.Time `json:"createdAt"`
+	PlantID        string        `json:"plantId"`
+	DueID          string        `json:"dueId"`
+	Points         []ThreadPoint `gorm:"serializer:json;type:text" json:"points"`
+	Version        int           `gorm:"default:0" json:"version"`
+	ID             string        `gorm:"primaryKey;size:36" json:"id"`
+	WorkID         string        `gorm:"size:36;index;not null" json:"workId"`
+	Title          string        `gorm:"size:200;not null" json:"title"`
+	Kind           string        `gorm:"size:32" json:"kind"`
+	PlantedChapter int           `json:"plantedChapter"`
+	DueChapter     int           `json:"dueChapter"`
+	Status         string        `gorm:"size:32" json:"status"`
+	CreatedAt      time.Time     `json:"createdAt"`
 }
 
 // ChapterOutline 章纲：作者意图，与正文解耦；写第 N 章时可注入。
@@ -185,7 +251,7 @@ type ChapterOutline struct {
 	ChapterID     string    `gorm:"size:36;index" json:"chapterId"`
 	Idx           int       `gorm:"not null;index" json:"idx"`
 	Title         string    `gorm:"size:200" json:"title"`
-	Beat          string    `gorm:"type:text" json:"beat"`       // 兼容摘要：条目用「 → 」拼接
+	Beat          string    `gorm:"type:text" json:"beat"`      // 兼容摘要：条目用「 → 」拼接
 	BeatsJSON     string    `gorm:"type:text" json:"beatsJson"` // 钩子条目 []string
 	Theme         string    `gorm:"type:text" json:"theme"`
 	Synopsis      string    `gorm:"type:text" json:"synopsis"`
@@ -211,10 +277,10 @@ type SceneUnit struct {
 	TagsJSON    string    `gorm:"type:text" json:"tagsJson"`
 	CastJSON    string    `gorm:"type:text" json:"castJson"`
 	PlacesJSON  string    `gorm:"type:text" json:"placesJson"`
-	TargetWords int       `json:"targetWords"` // 0=未设，起草时按章目标均分
+	TargetWords int       `json:"targetWords"`                    // 0=未设，起草时按章目标均分
 	Status      string    `gorm:"size:32;not null" json:"status"` // draft | ready | locked
-	BodyStart   int       `json:"bodyStart"`                     // 正文 rune 起点；与 BodyEnd 同时 >0 或 End>Start 表示有效
-	BodyEnd     int       `json:"bodyEnd"`                       // 正文 rune 终点（不含）
+	BodyStart   int       `json:"bodyStart"`                      // 正文 rune 起点；与 BodyEnd 同时 >0 或 End>Start 表示有效
+	BodyEnd     int       `json:"bodyEnd"`                        // 正文 rune 终点（不含）
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }

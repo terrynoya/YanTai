@@ -83,7 +83,7 @@ function subline(n: RailNode) {
         :class="{
           active: n.id === activeId,
           approx: n.offsetQuality === 'approx',
-          plan: n.source === 'plan' || n.kind === 'outline',
+          plan: n.source === 'plan' || n.source === 'planned' || n.kind === 'outline',
         }"
         :title="subline(n) || n.title"
         @click="emit('jump', n)"

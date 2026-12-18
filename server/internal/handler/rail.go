@@ -15,16 +15,16 @@ import (
 )
 
 type railNode struct {
-	ID             string   `json:"id"`
-	Kind           string   `json:"kind"`
-	Title          string   `json:"title"`
-	Summary        string   `json:"summary,omitempty"`
-	Offset         int      `json:"offset"`
-	Ratio          float64  `json:"ratio"`
-	Actors         []string `json:"actors,omitempty"`
-	Place          string   `json:"place,omitempty"`
-	Source         string   `json:"source,omitempty"`
-	OffsetQuality  string   `json:"offsetQuality,omitempty"`
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Title         string   `json:"title"`
+	Summary       string   `json:"summary,omitempty"`
+	Offset        int      `json:"offset"`
+	Ratio         float64  `json:"ratio"`
+	Actors        []string `json:"actors,omitempty"`
+	Place         string   `json:"place,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	OffsetQuality string   `json:"offsetQuality,omitempty"`
 }
 
 type railView struct {
@@ -121,6 +121,12 @@ func (a *API) GetChapterRail(ctx context.Context, c *app.RequestContext) {
 	a.DB.Where("work_id = ? AND chapter_id = ?", ch.WorkID, ch.ID).Order("created_at asc").Find(&events)
 	for i, ev := range events {
 		off, quality := eventOffset(ch.Body, ev, i, len(events), length)
+		if evidence := ev.Story.Evidence; evidence != nil {
+			if evidenceState(evidence, ch.Body) != "bound" {
+				continue
+			}
+			off, quality = evidence.Start, "exact"
+		}
 		actors := a.eventActorNames(ev.ID)
 		place := ""
 		if ev.LocationID != "" {
@@ -128,6 +134,9 @@ func (a *API) GetChapterRail(ctx context.Context, c *app.RequestContext) {
 			if a.DB.First(&loc, "id = ?", ev.LocationID).Error == nil {
 				place = loc.Name
 			}
+		}
+		if ev.Story.Place != "" {
+			place = ev.Story.Place
 		}
 		title := strings.TrimSpace(ev.Title)
 		if title == "" {
@@ -177,7 +186,7 @@ func (a *API) GetChapterRail(ctx context.Context, c *app.RequestContext) {
 
 	// 线索：到期章 = 本章
 	var threads []model.NarrativeThread
-	a.DB.Where("work_id = ? AND status = ? AND due_chapter = ?", ch.WorkID, "open", ch.Idx).Find(&threads)
+	a.DB.Where("work_id = ? AND status = ? AND (due_id = ? OR (coalesce(due_id,'')='' AND due_chapter = ?))", ch.WorkID, "open", ch.ID, ch.Idx).Find(&threads)
 	for _, th := range threads {
 		off := length / 2
 		raw = append(raw, railNode{

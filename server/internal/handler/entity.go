@@ -254,8 +254,9 @@ func (a *API) UpdateChapter(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var req struct {
-		Title *string `json:"title"`
-		Body  *string `json:"body"`
+		ExpectedBody *string `json:"expectedBody"`
+		Title        *string `json:"title"`
+		Body         *string `json:"body"`
 	}
 	if err := c.BindAndValidate(&req); err != nil {
 		httperr.BadRequest(c, "请求体无效")
@@ -275,7 +276,17 @@ func (a *API) UpdateChapter(ctx context.Context, c *app.RequestContext) {
 		ch.Body = *req.Body
 	}
 	ch.UpdatedAt = time.Now()
-	if err := a.DB.Save(&ch).Error; err != nil {
+	if req.ExpectedBody != nil && req.Body != nil {
+		result := a.DB.Model(&model.Chapter{}).Where("id=? AND status <> ? AND coalesce(body,'')=?", ch.ID, "confirmed", *req.ExpectedBody).Updates(map[string]any{"body": ch.Body, "updated_at": ch.UpdatedAt})
+		if result.Error != nil {
+			httperr.Internal(c, "保存草稿失败")
+			return
+		}
+		if result.RowsAffected != 1 {
+			httperr.Write(c, 409, "BODY_CHANGED", "正文已变化，请保留当前草稿，核对最新版本")
+			return
+		}
+	} else if err := a.DB.Save(&ch).Error; err != nil {
 		httperr.Internal(c, "保存章节失败")
 		return
 	}

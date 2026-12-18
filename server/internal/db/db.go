@@ -36,6 +36,7 @@ func Open(path string) (*gorm.DB, error) {
 		&model.ImportJob{},
 		&model.Location{},
 		&model.Event{},
+		&model.TimelineChange{},
 		&model.EventCharacter{},
 		&model.StateLedger{},
 		&model.NarrativeThread{},
@@ -45,6 +46,21 @@ func Open(path string) (*gorm.DB, error) {
 		&model.ChapterOutline{},
 		&model.SceneUnit{},
 	); err != nil {
+		return nil, err
+	}
+	// Bind only the oldest legacy summary per source. Never discard duplicate rows.
+	if err := gdb.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS timeline_origin ON events(work_id,origin_key) WHERE origin_key <> ''`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE events AS e SET origin_key = source || '/' || chapter_id
+    WHERE source IN ('plan','confirm') AND chapter_id <> '' AND coalesce(origin_key,'')=''
+    AND NOT EXISTS (SELECT 1 FROM events x WHERE x.work_id=e.work_id AND x.origin_key=e.source || '/' || e.chapter_id)
+    AND e.id=(SELECT x.id FROM events x WHERE x.work_id=e.work_id AND x.chapter_id=e.chapter_id AND x.source=e.source ORDER BY x.created_at,x.id LIMIT 1)`).Error; err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return gdb, nil

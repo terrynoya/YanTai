@@ -31,7 +31,9 @@ type timelineLane struct {
 }
 
 type timelineEvent struct {
-	Label string `json:"label"`
+	Timing        storyPosition `json:"timing"`
+	EvidenceState string        `json:"evidenceState,omitempty"`
+	Label         string        `json:"label"`
 	model.Event
 	ActorIDs []string `json:"actorIds"`
 	Place    string   `json:"place"`
@@ -86,10 +88,10 @@ func (a *API) AdmitChapter(ch model.Chapter) map[string]int {
 	var apps []model.Appearance
 	a.DB.Where("chapter_id = ?", ch.ID).Find(&apps)
 	var ev model.Event
-	if err := a.DB.Where("chapter_id = ? AND source = ?", ch.ID, "confirm").Order("created_at, id").First(&ev).Error; err != nil {
+	if err := a.DB.Where("work_id = ? AND origin_key = ?", ch.WorkID, "confirm/"+ch.ID).Order("created_at, id").First(&ev).Error; err != nil {
 		ev = model.Event{
 			ID: id.New(), WorkID: ch.WorkID, ChapterID: ch.ID, Idx: ch.Idx,
-			Title: ch.Title, Summary: ch.Summary, Source: "confirm",
+			Title: ch.Title, Summary: ch.Summary, Source: "confirm", OriginKey: "confirm/" + ch.ID,
 			CreatedAt: now, UpdatedAt: now,
 		}
 		_ = a.DB.Create(&ev).Error
@@ -192,41 +194,18 @@ func threadCue(body string) string {
 	}
 }
 
-func (a *API) backfillCanon(workID string) {
-	var chs []model.Chapter
-	a.DB.Where("work_id = ? AND status = ?", workID, "confirmed").Order("idx asc").Find(&chs)
-	for _, ch := range chs {
-		a.AdmitChapter(ch)
-	}
-	a.pruneBadPlaces(workID)
-}
-
-func (a *API) pruneBadPlaces(workID string) {
-	var locs []model.Location
-	a.DB.Where("work_id = ?", workID).Find(&locs)
-	for _, l := range locs {
-		if places.Keep(l.Name) {
-			continue
-		}
-		_ = a.DB.Where("work_id = ? AND field = ? AND value = ?", workID, "place", l.Name).Delete(&model.StateLedger{}).Error
-		_ = a.DB.Model(&model.Event{}).Where("work_id = ? AND location_id = ?", workID, l.ID).Update("location_id", "").Error
-		_ = a.DB.Delete(&model.Location{}, "id = ?", l.ID).Error
-	}
-}
-
 func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	work, err := a.loadWork(c.Param("id"))
 	if err != nil {
 		httperr.NotFound(c, "作品不存在")
 		return
 	}
-	a.backfillCanon(work.ID)
-	var chapters []model.Chapter
-	a.DB.Where("work_id = ?", work.ID).Order("idx asc").Find(&chapters)
-	var events []model.Event
-	a.DB.Where("work_id = ?", work.ID).Order("idx, created_at, id").Find(&events)
-	var links []model.EventCharacter
-	a.DB.Where("event_id IN (?)", a.DB.Model(&model.Event{}).Select("id").Where("work_id = ?", work.ID)).Order("character_id").Find(&links)
+
+	chapters, events, links, err := timelineRows(a.DB, work.ID)
+	if err != nil {
+		httperr.Internal(c, "加载事件失败")
+		return
+	}
 	actors := map[string][]string{}
 	for _, link := range links {
 		actors[link.EventID] = append(actors[link.EventID], link.CharacterID)
@@ -236,6 +215,15 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	locName := map[string]string{}
 	for _, l := range locs {
 		locName[l.ID] = l.Name
+	}
+	positions, err := resolveTimes(events)
+	if err != nil {
+		httperr.Internal(c, err.Error())
+		return
+	}
+	bodies := map[string]string{}
+	for _, ch := range chapters {
+		bodies[ch.ID] = ch.Body
 	}
 	evByCh := map[string][]timelineEvent{}
 	eventViews := make([]timelineEvent, 0, len(events))
@@ -249,10 +237,13 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 		if len(runes) > 10 {
 			label = string(runes[:10]) + "…"
 		}
-		if e.Source == "plan" {
+		if isPlan(e) {
 			label = "计划·" + label
 		}
-		view := timelineEvent{Event: e, ActorIDs: actors[e.ID], Place: place, Label: label}
+		if e.Story.Place != "" {
+			place = e.Story.Place
+		}
+		view := timelineEvent{Timing: positions[e.ID], EvidenceState: evidenceState(e.Story.Evidence, bodies[e.ChapterID]), Event: e, ActorIDs: actors[e.ID], Place: place, Label: label}
 		eventViews = append(eventViews, view)
 		evByCh[e.ChapterID] = append(evByCh[e.ChapterID], view)
 	}
@@ -346,8 +337,16 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 	for _, p := range pendingList {
 		proposalItems = append(proposalItems, viewProposal(p, names))
 	}
-	var threads []model.NarrativeThread
-	a.DB.Where("work_id = ?", work.ID).Order("planted_chapter asc").Find(&threads)
+	threads, err := timelineThreads(a.DB, work.ID, chapters)
+	if err != nil {
+		httperr.Internal(c, "无法读取伏笔")
+		return
+	}
+	state, err := readHistory(a.DB, work.ID, events, chapters, links, threads)
+	if err != nil {
+		httperr.Internal(c, "无法读取变更历史")
+		return
+	}
 	placeCh := map[string][]int{}
 	var placeFacts []model.StateLedger
 	a.DB.Where("work_id = ? AND field = ? AND status = ?", work.ID, "place", "active").Find(&placeFacts)
@@ -379,6 +378,7 @@ func (a *API) GetTimeline(ctx context.Context, c *app.RequestContext) {
 		placeViews = append(placeViews, placeView{ID: l.ID, Name: l.Name, Chapters: placeCh[l.Name]})
 	}
 	c.JSON(consts.StatusOK, map[string]any{
+		"revision": state.revision(), "undo": state.undo,
 		"chapters":      cols,
 		"lanes":         lanes,
 		"events":        eventViews,
@@ -440,10 +440,12 @@ func (a *API) AcceptProposal(ctx context.Context, c *app.RequestContext) {
 	pl := ledger.DecodePayload(p.PayloadJSON)
 	now := time.Now()
 	if p.Kind == "thread" && strings.TrimSpace(pl.Title) != "" {
-		_ = a.DB.Create(&model.NarrativeThread{
+		th := model.NarrativeThread{
 			ID: id.New(), WorkID: p.WorkID, Title: pl.Title, Kind: "hook",
 			PlantedChapter: pl.Chapter, DueChapter: pl.Due, Status: "open", CreatedAt: now,
-		}).Error
+		}
+		bindThread(a.DB, &th)
+		_ = a.DB.Create(&th).Error
 	}
 	if p.Kind == "coappear" && pl.LeftID != "" && pl.RightID != "" {
 		var exist model.Relation
@@ -507,80 +509,13 @@ func (a *API) ledgerForPrompt(workID string, chapterIdx int, charIDs []string) [
 	return out
 }
 
-func (a *API) CreateNarrativeThread(ctx context.Context, c *app.RequestContext) {
-	work, err := a.loadWork(c.Param("id"))
-	if err != nil {
-		httperr.NotFound(c, "作品不存在")
-		return
-	}
-	var req struct {
-		Title   string `json:"title"`
-		Planted int    `json:"plantedChapter"`
-		Due     int    `json:"dueChapter"`
-	}
-	if err := c.BindAndValidate(&req); err != nil || strings.TrimSpace(req.Title) == "" {
-		httperr.BadRequest(c, "请填写线索标题")
-		return
-	}
-	th := model.NarrativeThread{
-		ID: id.New(), WorkID: work.ID, Title: strings.TrimSpace(req.Title), Kind: "hook",
-		PlantedChapter: req.Planted, DueChapter: req.Due, Status: "open", CreatedAt: time.Now(),
-	}
-	if err := a.DB.Create(&th).Error; err != nil {
-		httperr.Internal(c, "创建线索失败")
-		return
-	}
-	c.JSON(consts.StatusCreated, th)
-}
-
-func (a *API) ResolveThread(ctx context.Context, c *app.RequestContext) {
-	var th model.NarrativeThread
-	if err := a.DB.First(&th, "id = ?", c.Param("id")).Error; err != nil {
-		httperr.NotFound(c, "线索不存在")
-		return
-	}
-	th.Status = "resolved"
-	if err := a.DB.Save(&th).Error; err != nil {
-		httperr.Internal(c, "更新线索失败")
-		return
-	}
-	c.JSON(consts.StatusOK, th)
-}
-
-func (a *API) DeferThread(ctx context.Context, c *app.RequestContext) {
-	var th model.NarrativeThread
-	if err := a.DB.First(&th, "id = ?", c.Param("id")).Error; err != nil {
-		httperr.NotFound(c, "线索不存在")
-		return
-	}
-	var req struct {
-		By int `json:"by"`
-	}
-	_ = c.BindAndValidate(&req)
-	if req.By <= 0 {
-		req.By = 1
-	}
-	if req.By > 20 {
-		req.By = 20
-	}
-	if th.DueChapter <= 0 {
-		th.DueChapter = th.PlantedChapter + req.By
-	} else {
-		th.DueChapter += req.By
-	}
-	if err := a.DB.Save(&th).Error; err != nil {
-		httperr.Internal(c, "延后线索失败")
-		return
-	}
-	c.JSON(consts.StatusOK, th)
-}
-
 func (a *API) threadsForPrompt(workID string, chapterIdx int) []model.NarrativeThread {
-	var list []model.NarrativeThread
-	a.DB.Where("work_id = ? AND status = ?", workID, "open").Order("due_chapter asc").Find(&list)
+	var chs []model.Chapter
+	a.DB.Select("id,idx").Where("work_id=?", workID).Find(&chs)
+	list, _ := timelineThreads(a.DB, workID, chs)
 	var out []model.NarrativeThread
 	for _, th := range list {
-		if th.PlantedChapter >= chapterIdx {
+		if th.Status != "open" || th.PlantedChapter >= chapterIdx {
 			continue
 		}
 		// 到期/逾期，或未填到期但已种下：写作本章须看到

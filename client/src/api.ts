@@ -139,7 +139,12 @@ export type WorkBundle = Work & {
     source?: string
   }[]
 }
+export type ThreadPoint = { chapterId: string; eventId?: string; note?: string; kind: 'plant'|'mention'|'resolve'; inactive?: boolean }
 export type StoryThread = {
+  version: number
+  plantId?: string
+  dueId?: string
+  points?: ThreadPoint[]
   id: string
   title: string
   plantedChapter: number

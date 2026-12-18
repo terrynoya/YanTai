@@ -21,14 +21,14 @@ type Input struct {
 	Events        []model.Event
 	CitedChapters []model.Chapter
 	Passages      []Passage
-	Outline      *Outline
-	Scenes       []Scene
-	FocusSceneID string // 非空=只写该场
-	Instruction  string
-	MaxChars     int
-	Ledger       []Fact
-	Threads      []Thread
-	CheckOnly    bool
+	Outline       *Outline
+	Scenes        []Scene
+	FocusSceneID  string // 非空=只写该场
+	Instruction   string
+	MaxChars      int
+	Ledger        []Fact
+	Threads       []Thread
+	CheckOnly     bool
 }
 
 type Outline struct {
@@ -171,6 +171,9 @@ func MaterialBrief(in Input) string {
 		for i, ev := range in.Events {
 			if i > 0 {
 				u.WriteString("、")
+			}
+			if ev.Source == "planned" || ev.Source == "plan" {
+				u.WriteString("〔计划〕")
 			}
 			u.WriteString(fmt.Sprintf("第%d章·%s", ev.Idx, ev.Title))
 		}
@@ -373,7 +376,12 @@ func Messages(in Input) []llm.Message {
 	if len(in.Events) > 0 {
 		u.WriteString("\n【引用事件 · 服务端快照】\n")
 		for _, ev := range in.Events {
-			u.WriteString(fmt.Sprintf("- 第 %d 章《%s》", ev.Idx, ev.Title))
+			if ev.Source == "planned" || ev.Source == "plan" {
+				u.WriteString("- 〔计划，仅供构思，不能作为人物已知事实〕")
+			} else {
+				u.WriteString("- ")
+			}
+			u.WriteString(fmt.Sprintf("第 %d 章《%s》", ev.Idx, ev.Title))
 			if strings.TrimSpace(ev.Summary) != "" {
 				u.WriteString("：" + clip(ev.Summary, 400))
 			}

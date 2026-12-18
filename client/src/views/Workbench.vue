@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Character, type Chapter, type ChapterVersion, type DiffSpan, type ImportJob, type Page } from '../api'
 import AgentPane from '../components/agent/AgentPane.vue'
@@ -83,6 +83,7 @@ const pendingCast = computed(
 const railNodes = ref<RailNode[]>([])
 const railActiveId = ref('')
 const railCollapsed = ref(false)
+const timelineRef = ref<InstanceType<typeof Timeline> | null>(null)
 const bodyRef = ref<{ noteExternalJump?: () => void } | null>(null)
 
 onMounted(async () => {
@@ -120,8 +121,36 @@ watch(
   },
 )
 
+const originalBodies = reactive(new WeakMap<Chapter, string>())
+const dirtyBody = computed(() => {
+  const ch = work.chapter
+  return !!ch && originalBodies.has(ch) && originalBodies.get(ch) !== ch.body
+})
 function onBodyEdit(body: string) {
-  if (work.chapter) work.chapter.body = body
+  const ch = work.chapter
+  if (!ch) return
+  if (!originalBodies.has(ch)) originalBodies.set(ch, ch.body)
+  ch.body = body
+}
+
+const savingSelection = ref(false)
+async function createSelectionEvent(payload: { start: number; quote: string; hash: string }) {
+  const ch = work.chapter
+  if (!ch || savingSelection.value) return
+  savingSelection.value = true
+  try {
+    if (dirtyBody.value) {
+      const body = ch.body
+      await api.put<Chapter>(`/api/v1/chapters/${ch.id}`, { body, expectedBody: originalBodies.get(ch) })
+      originalBodies.set(ch, body)
+      if (work.chapter !== ch || ch.body !== body) return
+    }
+    await timelineRef.value?.fromSelection(ch.id, payload)
+  } catch (e: any) {
+    err.value = e.message || '保存正文失败'
+  } finally {
+    savingSelection.value = false
+  }
 }
 
 async function loadRail() {
@@ -803,7 +832,7 @@ async function loadOverview() {
       />
       <ChapterStructure v-show="work.midView === 'structure'" />
       <SceneStoryboard v-show="work.midView === 'storyboard'" />
-      <Timeline
+      <Timeline ref="timelineRef" @changed="loadOverview"
         v-show="work.midView === 'timeline'"
         @jump="(cid, chapterId) => { const ch = work.characters.find((x) => x.id === cid); if (ch) jumpChar(ch, chapterId) }"
         @open-chapter="(chapterId) => selectChapter(chapterId, { openWrite: true })"
@@ -834,6 +863,8 @@ async function loadOverview() {
               :scroll-offset="work.highlightOffset"
               @update:body="onBodyEdit"
               @cite="citePassage"
+              :dirty="dirtyBody"
+              @event="createSelectionEvent"
               @viewport="onBodyViewport"
               @cursor="work.setCursorRune"
             />
