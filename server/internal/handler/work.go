@@ -330,6 +330,9 @@ func (a *API) bundle(w model.Work) (workBundle, error) {
 	if err := a.DB.Where("work_id = ?", w.ID).Order("created_at asc").Find(&out.Relations).Error; err != nil {
 		return out, err
 	}
+	if err := attachStages(a.DB,w.ID,out.Relations); err != nil {
+		return out, err
+	}
 	n := 0
 	pending := 0
 	for _, ch := range out.Chapters {

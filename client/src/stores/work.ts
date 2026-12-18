@@ -10,14 +10,17 @@ export const useWorkStore = defineStore('work', () => {
   const highlightOffset = ref<number | null>(null)
   const focusCastId = ref('')
   const cursorRune = ref<number | null>(null)
-  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'storyboard' | 'cast' | 'setup'>('canvas')
+  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'storyboard' | 'cast' | 'setup'>('cast')
   const readMode = ref(false)
   const error = ref('')
 
   const page = computed(() => bundle.value?.pages.find((p) => p.id === pageId.value) || bundle.value?.pages[0])
   const chapter = computed(() => bundle.value?.chapters.find((c) => c.id === chapterId.value) || bundle.value?.chapters[0])
   const characters = computed(() => bundle.value?.characters ?? [])
-  const relations = computed(() => bundle.value?.relations ?? [])
+  const relations = computed(() => (bundle.value?.relations ?? []).map(rel => {
+    const latest = rel.stages?.at(-1)
+    return latest ? { ...rel, kind: latest.value, note: latest.note || '' } : rel
+  }))
 
   async function load(id: string) {
     error.value = ''
@@ -41,7 +44,10 @@ export const useWorkStore = defineStore('work', () => {
 
   function replaceRel(rel: Relation) {
     if (!bundle.value) return
-    bundle.value.relations.push(rel)
+    const list = bundle.value.relations ||= []
+    const index = list.findIndex(r => r.id === rel.id)
+    if (index < 0) list.push(rel)
+    else list[index] = rel
   }
 
   function replaceChapter(ch: Chapter) {

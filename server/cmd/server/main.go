@@ -42,6 +42,7 @@ func main() {
 	v1.PUT("/works/:id", api.UpdateWork)
 	v1.POST("/works/:id/characters", api.CreateCharacter)
 	v1.POST("/works/:id/relations", api.CreateRelation)
+	v1.POST("/works/:id/relations/:relation/stages", api.AddRelationStage)
 	v1.POST("/works/:id/chapters", api.CreateChapter)
 	v1.POST("/works/:id/pages", api.CreatePage)
 	v1.POST("/works/:id/import", api.ImportWork)

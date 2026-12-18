@@ -70,14 +70,15 @@ type Character struct {
 }
 
 type Relation struct {
-	ID        string    `gorm:"primaryKey;size:36" json:"id"`
-	WorkID    string    `gorm:"size:36;index;not null" json:"workId"`
-	FromID    string    `gorm:"size:36;index;not null" json:"fromId"`
-	ToID      string    `gorm:"size:36;index;not null" json:"toId"`
-	Kind      string    `gorm:"size:80;not null" json:"kind"`
-	Note      string    `gorm:"type:text" json:"note"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Stages    []StateLedger `gorm:"-" json:"stages,omitempty"`
+	ID        string        `gorm:"primaryKey;size:36" json:"id"`
+	WorkID    string        `gorm:"size:36;index;not null" json:"workId"`
+	FromID    string        `gorm:"size:36;index;not null" json:"fromId"`
+	ToID      string        `gorm:"size:36;index;not null" json:"toId"`
+	Kind      string        `gorm:"size:80;not null" json:"kind"`
+	Note      string        `gorm:"type:text" json:"note"`
+	CreatedAt time.Time     `json:"createdAt"`
+	UpdatedAt time.Time     `json:"updatedAt"`
 }
 
 type AgentThread struct {
@@ -207,6 +208,7 @@ type EventCharacter struct {
 }
 
 type StateLedger struct {
+	Note        string    `gorm:"type:text" json:"note,omitempty"`
 	ID          string    `gorm:"primaryKey;size:36" json:"id"`
 	WorkID      string    `gorm:"size:36;index;not null" json:"workId"`
 	CharacterID string    `gorm:"size:36;index" json:"characterId"`

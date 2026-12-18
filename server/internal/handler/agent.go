@@ -116,6 +116,7 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 	var rels []model.Relation
 	if len(parsed.Rels) > 0 {
 		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Rels).Find(&rels)
+		rels = relationsBefore(a.DB,work.ID,rels,chapterPtr)
 		var extra []string
 		for _, r := range rels {
 			extra = append(extra, r.FromID, r.ToID)

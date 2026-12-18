@@ -8,6 +8,17 @@ import { useWorkStore } from '../../stores/work'
 const work = useWorkStore()
 const citations = useCitationStore()
 const agent = useAgentStore()
+// An author may browse a later chapter while drafting an earlier one.
+const basket = computed(() => citations.items.map(item => {
+  if (item.kind !== 'relation') return item
+  const rel = work.bundle?.relations?.find(r => 'rel:' + r.id === item.id)
+  if (!rel) return item
+  const name = (id: string) => work.characters.find(c => c.id === id)?.name || '?'
+  const until = work.chapter?.idx ?? Infinity
+  const stage = rel.stages?.filter(s => s.fromChapter < until).at(-1)
+  const kind = stage?.value || rel.kind || '写作章前尚未建立'
+  return { ...item, label: name(rel.fromId) + ' → ' + name(rel.toId) + ' · ' + kind }
+}))
 const instruction = ref('')
 const abort = ref<AbortController | null>(null)
 const chatEl = ref<HTMLElement | null>(null)
@@ -188,7 +199,7 @@ function onKeydown(e: KeyboardEvent) {
     <div class="agent-composer">
       <div class="chips">
         <span v-if="!citations.items.length" class="hint">引用：画布框选、正文划词、章节/地点/事件</span>
-        <span v-for="c in citations.items" :key="c.id" class="chip" :title="c.preview || c.label">
+        <span v-for="c in basket" :key="c.id" class="chip" :title="c.preview || c.label">
           {{ c.label }}
           <button type="button" @click="citations.remove(c.id)">×</button>
         </span>

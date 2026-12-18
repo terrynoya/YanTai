@@ -123,44 +123,6 @@ func (a *API) UpdateCharacter(ctx context.Context, c *app.RequestContext) {
 	c.JSON(consts.StatusOK, ch)
 }
 
-func (a *API) CreateRelation(ctx context.Context, c *app.RequestContext) {
-	work, err := a.loadWork(c.Param("id"))
-	if err != nil {
-		httperr.NotFound(c, "作品不存在")
-		return
-	}
-	var req struct {
-		FromID string `json:"fromId"`
-		ToID   string `json:"toId"`
-		Kind   string `json:"kind"`
-		Note   string `json:"note"`
-	}
-	if err := c.BindAndValidate(&req); err != nil {
-		httperr.BadRequest(c, "请求体无效")
-		return
-	}
-	if req.FromID == "" || req.ToID == "" || strings.TrimSpace(req.Kind) == "" {
-		httperr.BadRequest(c, "需要起点、终点与关系类型")
-		return
-	}
-	var n int64
-	a.DB.Model(&model.Character{}).Where("work_id = ? AND id IN ?", work.ID, []string{req.FromID, req.ToID}).Count(&n)
-	if n != 2 {
-		httperr.BadRequest(c, "关系两端必须是本作品角色")
-		return
-	}
-	now := time.Now()
-	rel := model.Relation{
-		ID: id.New(), WorkID: work.ID, FromID: req.FromID, ToID: req.ToID,
-		Kind: strings.TrimSpace(req.Kind), Note: req.Note, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := a.DB.Create(&rel).Error; err != nil {
-		httperr.Internal(c, "创建关系失败")
-		return
-	}
-	c.JSON(consts.StatusCreated, rel)
-}
-
 func (a *API) PutCanvas(ctx context.Context, c *app.RequestContext) {
 	var page model.Page
 	if err := a.DB.First(&page, "id = ?", c.Param("id")).Error; err != nil {

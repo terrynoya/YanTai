@@ -308,6 +308,7 @@ func (a *API) PreviewManifest(ctx context.Context, c *app.RequestContext) {
 	var rels []model.Relation
 	if len(parsed.Rels) > 0 {
 		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Rels).Find(&rels)
+		rels = relationsBefore(a.DB, work.ID, rels, chapter)
 	}
 	nameOf := map[string]string{}
 	for _, ch := range chars {
@@ -327,7 +328,7 @@ func (a *API) PreviewManifest(ctx context.Context, c *app.RequestContext) {
 	}
 	for _, r := range rels {
 		lines = append(lines, manifestLine{
-			Kind: "relation", Label: "关系：" + nameOf[r.FromID] + "↔" + nameOf[r.ToID] + " · " + r.Kind,
+			Kind: "relation", Label: "关系：" + nameOf[r.FromID] + "→" + nameOf[r.ToID] + " · " + r.Kind,
 			Source: "作者确认边", Removable: true, CiteID: "rel:" + r.ID,
 		})
 	}
@@ -453,7 +454,7 @@ func (a *API) CharacterLedger(ctx context.Context, c *app.RequestContext) {
 	// 也带上与该角色相关的关系账本
 	var rels []model.Relation
 	a.DB.Where("work_id = ? AND (from_id = ? OR to_id = ?)", ch.WorkID, ch.ID, ch.ID).Find(&rels)
-	relIDs := make([]string, 0, len(rels))
+
 	relLabel := map[string]string{}
 	var others []model.Character
 	a.DB.Where("work_id = ?", ch.WorkID).Find(&others)
@@ -462,16 +463,19 @@ func (a *API) CharacterLedger(ctx context.Context, c *app.RequestContext) {
 		nameOf[o.ID] = o.Name
 	}
 	for _, r := range rels {
-		relIDs = append(relIDs, r.ID)
-		relLabel[r.ID] = nameOf[r.FromID] + "↔" + nameOf[r.ToID] + " · " + r.Kind
+		relLabel[r.ID] = nameOf[r.FromID] + "→" + nameOf[r.ToID]
 	}
 	var relFacts []model.StateLedger
-	if len(relIDs) > 0 {
-		rq := a.DB.Where("work_id = ? AND status = ? AND relation_id IN ?", ch.WorkID, "active", relIDs)
-		if until > 0 {
-			rq = rq.Where("from_chapter < ?", until)
+	if err := attachStages(a.DB, ch.WorkID, rels); err != nil {
+		httperr.Internal(c, "读取关系失败")
+		return
+	}
+	for _, rel := range rels {
+		for _, stage := range rel.Stages {
+			if until == 0 || stage.FromChapter < until {
+				relFacts = append(relFacts, stage)
+			}
 		}
-		rq.Order("from_chapter asc").Find(&relFacts)
 	}
 	type rowView struct {
 		ID          string `json:"id"`

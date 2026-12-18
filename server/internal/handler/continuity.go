@@ -484,26 +484,40 @@ func (a *API) RejectProposal(ctx context.Context, c *app.RequestContext) {
 
 func (a *API) ledgerForPrompt(workID string, chapterIdx int, charIDs []string) []model.StateLedger {
 	var list []model.StateLedger
-	a.DB.Where("work_id = ? AND status = ? AND from_chapter < ?", workID, "active", chapterIdx).Order("from_chapter asc").Find(&list)
-	if len(charIDs) == 0 {
-		return list
-	}
+	a.DB.Where("work_id = ? AND status = ? AND field <> 'relation' AND from_chapter < ?", workID, "active", chapterIdx).Order("from_chapter asc").Find(&list)
 	want := map[string]bool{}
 	for _, id := range charIDs {
 		want[id] = true
 	}
-	var rels []model.Relation
-	a.DB.Where("work_id = ?", workID).Find(&rels)
-	relOK := map[string]bool{}
-	for _, r := range rels {
-		if want[r.FromID] || want[r.ToID] {
-			relOK[r.ID] = true
-		}
-	}
 	var out []model.StateLedger
 	for _, f := range list {
-		if f.Field == "place" || want[f.CharacterID] || relOK[f.RelationID] {
+		if len(want) == 0 || f.Field == "place" || want[f.CharacterID] {
 			out = append(out, f)
+		}
+	}
+	var rels []model.Relation
+	a.DB.Where("work_id = ?", workID).Find(&rels)
+	if len(rels) == 0 || attachStages(a.DB, workID, rels) != nil {
+		return out
+	}
+	var chars []model.Character
+	a.DB.Select("id,name").Where("work_id=?", workID).Find(&chars)
+	names := map[string]string{}
+	for _, ch := range chars {
+		names[ch.ID] = ch.Name
+	}
+	for _, r := range rels {
+		if len(want) > 0 && !want[r.FromID] && !want[r.ToID] {
+			continue
+		}
+		for i := len(r.Stages) - 1; i >= 0; i-- {
+			row := r.Stages[i]
+			if row.FromChapter >= chapterIdx {
+				continue
+			}
+			row.Value = names[r.FromID] + " → " + names[r.ToID] + " · " + row.Value
+			out = append(out, row)
+			break
 		}
 	}
 	return out

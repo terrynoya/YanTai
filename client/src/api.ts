@@ -105,7 +105,8 @@ export type Character = {
 }
 export type DiffSpan = { kind: 'equal' | 'add' | 'del'; text: string }
 export type ChapterVersion = { id: string; chapterId: string; title: string; source: string; createdAt: string }
-export type Relation = { id: string; workId: string; fromId: string; toId: string; kind: string; note: string }
+export type RelationStage = { id: string; chapterId: string; fromChapter: number; value: string; note?: string }
+export type Relation = { stages?: RelationStage[]; id: string; workId: string; fromId: string; toId: string; kind: string; note: string }
 export type ImportJob = {
   id: string
   status: string

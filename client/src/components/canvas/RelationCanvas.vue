@@ -35,6 +35,14 @@ const saveTimer = ref<number | null>(null)
 const ready = ref(false)
 const hydrating = ref(false)
 
+watch(() => work.relations, (links) => {
+  const labels = new Map(links.map(link => [link.id, link.kind]))
+  for (const edge of edges.value) {
+    const label = labels.get(edge.data?.relationId || '')
+    if (label) edge.label = label
+  }
+})
+
 function charOf(id: string): Character | undefined {
   return work.characters.find((c) => c.id === id)
 }
@@ -184,7 +192,7 @@ function citeSelected(sel: FlowNode[]) {
     if (!charIds.has(rel.fromId) || !charIds.has(rel.toId)) continue
     const a = charOf(rel.fromId)?.name || '?'
     const b = charOf(rel.toId)?.name || '?'
-    citations.upsert({ id: `rel:${rel.id}`, kind: 'relation', label: `${a}↔${b}·${rel.kind}` })
+    citations.upsert({ id: `rel:${rel.id}`, kind: 'relation', label: `${a}→${b}·${rel.kind}` })
   }
 }
 
@@ -259,24 +267,27 @@ async function onRelConnect(conn: { source?: string; target?: string }) {
   ]
   const a = charOf(fromId)?.name || '?'
   const b = charOf(toId)?.name || '?'
-  citations.upsert({ id: `rel:${rel.id}`, kind: 'relation', label: `${a}↔${b}·${kind}` })
+  citations.upsert({ id: `rel:${rel.id}`, kind: 'relation', label: `${a}→${b}·${kind}` })
   scheduleSave()
 }
 
 function scheduleSave() {
   if (saveTimer.value) window.clearTimeout(saveTimer.value)
+  const page = work.page
   saveTimer.value = window.setTimeout(() => {
-    void persist()
+    if (page) void persist(page)
   }, 700)
 }
 
-watch([nodes, edges], () => {
+// Labels and selection are projections. Persist only the layout and linked IDs.
+watch(() => JSON.stringify([
+  nodes.value.map(n => [n.id,n.position.x,n.position.y]),
+  edges.value.map(e => [e.id,e.source,e.target,e.data?.relationId]),
+]), () => {
   if (ready.value && !hydrating.value) scheduleSave()
-}, { deep: true })
+})
 
-async function persist() {
-  const page = work.page
-  if (!page) return
+async function persist(page: NonNullable<typeof work.page>) {
   const doc: CanvasDoc = {
     nodes: nodes.value.map((n) => ({
       id: n.id,
@@ -293,7 +304,7 @@ async function persist() {
     })),
   }
   await api.put(`/api/v1/pages/${page.id}/canvas`, doc)
-  work.replacePage({ ...page, canvasJson: JSON.stringify(doc) })
+  if (work.bundle?.id === page.workId) work.replacePage({ ...page, canvasJson: JSON.stringify(doc) })
 }
 
 function placeNode(entityId: string, kind: 'character' | 'location' | 'event') {

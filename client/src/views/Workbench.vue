@@ -322,14 +322,10 @@ function selectChapter(id: string, opts?: { openWrite?: boolean }) {
     work.midView === 'storyboard' ||
     work.midView === 'timeline' ||
     work.midView === 'write' ||
-    work.midView === 'cast'
+    work.midView === 'cast' || work.midView === 'canvas'
   if (opts?.openWrite || !stay) {
     work.midView = 'write'
   }
-}
-
-function showCanvas() {
-  work.midView = 'canvas'
 }
 
 function showWrite() {
@@ -687,20 +683,6 @@ async function loadOverview() {
         </div>
         <p v-if="!snapshots.length" class="hint">命名保存各章正文；确认稿须先重开再恢复。</p>
       </div>
-      <div class="pane-h">画布页</div>
-      <div class="side-section">
-        <div
-          v-for="p in work.bundle.pages"
-          :key="p.id"
-          class="item"
-          :class="{ active: p.id === work.pageId }"
-          @click="work.pageId = p.id; work.midView = 'canvas'"
-        >
-          <span>{{ p.title }}</span>
-          <small>关系</small>
-        </div>
-        <button class="ghost" type="button" style="margin-top: 8px" @click="addPage">+ 新关系页</button>
-      </div>
       <div class="pane-h">导入</div>
       <div class="side-section">
         <textarea v-model="importText" class="import-box" placeholder="粘贴纯文本 / Markdown。识别「第X章」标题；没有标题则按长度切章。" />
@@ -785,16 +767,15 @@ async function loadOverview() {
 
     <main class="mid">
       <div class="mid-bar">
-        <button class="tab" :class="{ active: work.midView === 'canvas' }" type="button" @click="showCanvas">关系</button>
         <button class="tab" :class="{ active: work.midView === 'setup' }" type="button" @click="showSetup">定调</button>
-        <button class="tab" :class="{ active: work.midView === 'cast' }" type="button" @click="showCast">角色</button>
+        <button class="tab" :class="{ active: work.midView === 'cast' || work.midView === 'canvas' }" type="button" @click="showCast">角色</button>
         <button class="tab" :class="{ active: work.midView === 'structure' }" type="button" @click="showStructure">章纲</button>
         <button class="tab" :class="{ active: work.midView === 'storyboard' }" type="button" @click="showStoryboard">故事板</button>
         <button class="tab" :class="{ active: work.midView === 'write' }" type="button" @click="showWrite">正文</button>
         <button class="tab" :class="{ active: work.midView === 'timeline' }" type="button" @click="showTimeline">时间线</button>
         <span class="hint" v-if="work.midView === 'canvas'">点角色聚光故事板 · 双击跳出场 · 空格/中键平移</span>
         <span class="hint" v-else-if="work.midView === 'setup'">类型 / 章数 / 总字数 → 每章建议字数 · Agent 默认挂钩</span>
-        <span class="hint" v-else-if="work.midView === 'cast'">点角色聚光故事板 · 出场跳转 · 不必滚左栏</span>
+        <span class="hint" v-else-if="work.midView === 'cast'">选章查看出场人物和关系变化</span>
         <span class="hint" v-else-if="work.midView === 'structure'">章纲 + 场景链 · 少字控多字 · 聚光同步高亮</span>
         <span class="hint" v-else-if="work.midView === 'storyboard'">左→右 = 正文序 · 点出场芯片聚光 · 与章纲共数据</span>
         <span class="hint" v-else-if="work.midView === 'timeline'">全书看章节 · 本章按原文顺序浏览</span>
@@ -863,19 +844,22 @@ async function loadOverview() {
         </template>
       </div>
       <div class="mid-body">
-      <div v-show="work.midView === 'canvas'" class="canvas-slot">
+      <WorkSetup v-show="work.midView === 'setup'" />
+      <CharacterDesk
+        v-show="work.midView === 'cast' || work.midView === 'canvas'"
+        :key="work.bundle.id"
+        @drop="dropToCanvas"
+        @jump="(ch, chapterId) => jumpChar(ch, chapterId)"
+        @chapter="id => selectChapter(id, { openWrite: true })"
+        @new-page="addPage"
+        @changed="loadOverview"
+      >
         <RelationCanvas
           :key="work.page?.id || 'page'"
           ref="canvas"
           @jump="(id) => { const ch = work.characters.find((x) => x.id === id); if (ch) jumpChar(ch) }"
         />
-      </div>
-      <WorkSetup v-show="work.midView === 'setup'" />
-      <CharacterDesk
-        v-show="work.midView === 'cast'"
-        @drop="dropToCanvas"
-        @jump="(ch, chapterId) => jumpChar(ch, chapterId)"
-      />
+      </CharacterDesk>
       <ChapterStructure v-show="work.midView === 'structure'" />
       <SceneStoryboard v-show="work.midView === 'storyboard'" />
       <Timeline ref="timelineRef" :dirty="dirtyChapter" @read="readTimeline" @changed="loadOverview"
