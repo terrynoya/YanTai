@@ -18,8 +18,8 @@ func TestRegistryForIntentSetup(t *testing.T) {
 	})
 	r.Register(Def{
 		Name: "list_chapters", Domain: "chapter", Risk: RiskRead,
-		IntentTags: []string{"setup"},
-		Run:        func(args map[string]any) Result { return Okf("ok", "{}") },
+
+		Run: func(args map[string]any) Result { return Okf("ok", "{}") },
 	})
 	tools := r.ForIntent("setup")
 	names := map[string]bool{}

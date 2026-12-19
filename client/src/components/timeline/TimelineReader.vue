@@ -316,7 +316,7 @@ onMounted(() => {
   observer.observe(root.value!)
   if (props.chapterId || props.selected) locate(props.chapterId, props.selected, !!props.reading)
 })
-onUnmounted(() => observer.disconnect())
+onUnmounted(() => observer?.disconnect())
 </script>
 <template>
   <div ref="root" class="reader">

@@ -67,6 +67,7 @@ const newName = ref('')
 const newRole = ref('')
 const newBio = ref('')
 const editId = ref('')
+defineExpose({ selectedCharacter: () => editId.value })
 const editName = ref('')
 const editRole = ref('')
 const editBio = ref('')
@@ -189,11 +190,13 @@ watch(
   () => work.chapter?.id,
   (id) => (chapterId.value = id || ''),
 )
+watch(() => work.bundle?.relations, () => {
+  if (editId.value) void loadCharLedger(editId.value)
+}, {deep:true})
 watch([scope, chapter], () => {
   if (editId.value) void loadCharLedger(editId.value)
 })
 function changed() {
-  if (editId.value) void loadCharLedger(editId.value)
   emit('changed')
 }
 </script>
@@ -226,6 +229,7 @@ function changed() {
     </div>
     <div v-show="canvas" class="canvas-area"><slot /></div>
     <RelationHistory
+      :visible="work.midView === 'cast' && tab === 'relations'"
       v-show="!canvas && tab === 'relations'"
       ref="history"
       :links="cast.relations"

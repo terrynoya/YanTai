@@ -359,15 +359,9 @@ func (a *API) ReorderScenes(ctx context.Context, c *app.RequestContext) {
 		httperr.BadRequest(c, "需要 chapterId 与 ids")
 		return
 	}
-	now := time.Now()
-	for i, sid := range req.IDs {
-		sid = strings.TrimSpace(sid)
-		if sid == "" {
-			continue
-		}
-		_ = a.DB.Model(&model.SceneUnit{}).
-			Where("id = ? AND work_id = ? AND chapter_id = ?", sid, work.ID, req.ChapterID).
-			Updates(map[string]any{"ord": i, "updated_at": now}).Error
+	if err := reorderCanvasScenes(a.DB, work.ID, req.ChapterID, req.IDs); err != nil {
+		httperr.Conflict(c, err.Error())
+		return
 	}
 	rows := a.listSceneUnits(work.ID, req.ChapterID)
 	names := a.charNameMap(work.ID)
@@ -391,7 +385,7 @@ func (a *API) DeleteScene(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if err := a.DB.Delete(&row).Error; err != nil {
-		httperr.Internal(c, err.Error())
+		httperr.Conflict(c, err.Error())
 		return
 	}
 	var rest []model.SceneUnit

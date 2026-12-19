@@ -33,6 +33,9 @@ func (a *API) SearchWork(ctx context.Context, c *app.RequestContext) {
 		c.JSON(consts.StatusOK, map[string]any{"items": []searchHit{}})
 		return
 	}
+	c.JSON(consts.StatusOK, map[string]any{"items": a.searchWork(work, q), "q": q})
+}
+func (a *API) searchWork(work model.Work, q string) []searchHit {
 	qLower := strings.ToLower(q)
 	var items []searchHit
 
@@ -104,7 +107,7 @@ func (a *API) SearchWork(ctx context.Context, c *app.RequestContext) {
 	if len(items) > 40 {
 		items = items[:40]
 	}
-	c.JSON(consts.StatusOK, map[string]any{"items": items, "q": q})
+	return items
 }
 
 func containsFold(hay, needle string) bool {

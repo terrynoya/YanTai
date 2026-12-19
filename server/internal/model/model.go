@@ -326,3 +326,83 @@ type WorkSnapshotChapter struct {
 	Status     string `gorm:"size:32" json:"status"`
 	Body       string `gorm:"type:text" json:"body"`
 }
+
+// RelationStageSource binds evidence to a particular ledger version.
+type RelationStageSource struct {
+	ID        string `gorm:"primaryKey;size:36"`
+	WorkID    string `gorm:"uniqueIndex:idx_stage_event;not null"`
+	LedgerID  string `gorm:"uniqueIndex:idx_stage_event;not null"`
+	EventID   string `gorm:"uniqueIndex:idx_stage_event;not null;index"`
+	Note      string
+	CreatedAt time.Time
+}
+type CanvasChange struct {
+	ID             string `gorm:"primaryKey;size:36"`
+	WorkID         string `gorm:"uniqueIndex:idx_canvas_request;not null"`
+	RequestID      string `gorm:"uniqueIndex:idx_canvas_request;not null"`
+	RequestDigest  string
+	Kind           string
+	TargetIDs      string
+	Before         string
+	After          string
+	ResultVersions string
+	CreatedAt      time.Time
+}
+
+type EventPresentation struct {
+	ID          string    `gorm:"primaryKey" json:"id"`
+	WorkID      string    `gorm:"uniqueIndex:ux_presentation;index:ix_presentation" json:"-"`
+	EventID     string    `gorm:"uniqueIndex:ux_presentation;index" json:"eventId,omitempty"`
+	SceneID     string    `gorm:"uniqueIndex:ux_presentation;index:ix_presentation" json:"sceneId"`
+	Role        string    `gorm:"uniqueIndex:ux_presentation" json:"role"`
+	Ord         int       `gorm:"index:ix_presentation" json:"ord"`
+	ReaderLabel string    `json:"readerLabel"`
+	CreatedAt   time.Time `json:"-"`
+}
+type SceneBinding struct {
+	ID                                      string `gorm:"primaryKey"`
+	WorkID                                  string `gorm:"uniqueIndex:ux_binding"`
+	SceneID                                 string `gorm:"uniqueIndex:ux_binding"`
+	ChapterID                               string `gorm:"index"`
+	BodyDigest, QuoteDigest, Prefix, Suffix string
+	CreatedAt                               time.Time
+}
+type EventCause struct {
+	ID          string    `gorm:"primaryKey" json:"id"`
+	WorkID      string    `gorm:"uniqueIndex:ux_cause" json:"-"`
+	FromEventID string    `gorm:"uniqueIndex:ux_cause;index" json:"fromId"`
+	ToEventID   string    `gorm:"uniqueIndex:ux_cause;index" json:"toId"`
+	Kind        string    `json:"kind"`
+	Reason      string    `json:"reason"`
+	CreatedAt   time.Time `json:"-"`
+}
+type SceneRelationTurn struct {
+	ID                                            string `gorm:"primaryKey"`
+	WorkID                                        string `gorm:"index"`
+	RelationID                                    string `gorm:"index"`
+	SceneID                                       string `gorm:"index"`
+	Kind, Note, SourceEventID, Status, ReplacesID string
+	CreatedAt                                     time.Time
+}
+
+type CanvasPreview struct {
+	ID                                         string `gorm:"primaryKey"`
+	WorkID                                     string `gorm:"index:ix_canvas_owner"`
+	Owner                                      string `gorm:"index:ix_canvas_owner"`
+	SceneID                                    string `gorm:"index:ix_canvas_owner"`
+	BaseVersions, InputDigest, Payload, Status string
+	ExpiresAt                                  time.Time `gorm:"index"`
+	CreatedAt                                  time.Time
+}
+type CanvasReview struct {
+	ID            string    `gorm:"primaryKey" json:"id"`
+	WorkID        string    `gorm:"uniqueIndex:ux_canvas_review" json:"-"`
+	SourceKey     string    `gorm:"uniqueIndex:ux_canvas_review" json:"sceneId"`
+	TargetKey     string    `gorm:"uniqueIndex:ux_canvas_review" json:"target"`
+	SourceVersion string    `gorm:"uniqueIndex:ux_canvas_review" json:"-"`
+	TargetVersion string    `gorm:"uniqueIndex:ux_canvas_review" json:"-"`
+	Reason        string    `json:"reason"`
+	Decision      string    `json:"decision"`
+	ChangeID      string    `gorm:"index" json:"changeId"`
+	CreatedAt     time.Time `json:"-"`
+}

@@ -96,6 +96,9 @@ func undoChange(tx *gorm.DB, work, change, request, base string) error {
 	if old.Event.ID != "" && (old.Event.ID != log.EventID || old.Event.WorkID != work) {
 		return timelineConflict
 	}
+	if err := checkCanvasEvent(tx, work, log.EventID, old.Event.ChapterID, old.Event.ID == ""); err != nil {
+		return err
+	}
 	if len(old.ActorIDs) > 0 {
 		var n int64
 		if err := tx.Model(&model.Character{}).Where("work_id=? AND id IN ?", work, old.ActorIDs).Count(&n).Error; err != nil {

@@ -268,7 +268,13 @@ function resumeReading(position: { top: number; width: number }) {
     view.scrollDOM.scrollTop = position.top
   }
 }
-defineExpose({ noteExternalJump, scrollHit, readingPosition, resumeReading })
+function selectedRange() {
+  if (!view || view.state.selection.main.empty) return
+  const { from, to } = view.state.selection.main
+  const doc = view.state.doc.toString()
+  return { start: bodyOffset(props.body, posToRuneOffset(doc, from)), end: bodyOffset(props.body, posToRuneOffset(doc, to)) }
+}
+defineExpose({ selectedRange, noteExternalJump, scrollHit, readingPosition, resumeReading })
 
 watch(
   () => props.body,

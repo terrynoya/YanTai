@@ -9,10 +9,16 @@ import (
 
 func (a *API) Healthz(ctx context.Context, c *app.RequestContext) {
 	c.JSON(consts.StatusOK, map[string]any{
-		"ok":       true,
-		"service":  "noveleditor",
-		"llm":      a.LLM.Enabled(),
-		"provider": a.Cfg.LLM.Provider,
-		"model":    a.Cfg.LLM.Model,
+		"ok":              true,
+		"canvasRevisions": true,
+		"canvasScenes":    true,
+		"canvasRelations": true,
+		"storyCanvas":     true,
+		"agentTimeline":   true,
+		"agentRelations":  true,
+		"service":         "noveleditor",
+		"llm":             a.LLM.Enabled(),
+		"provider":        a.Cfg.LLM.Provider,
+		"model":           a.Cfg.LLM.Model,
 	})
 }

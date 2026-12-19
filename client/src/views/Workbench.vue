@@ -12,6 +12,7 @@ import CharacterDesk from '../components/cast/CharacterDesk.vue'
 import WorkSetup from '../components/setup/WorkSetup.vue'
 import ChapterStructure from '../components/structure/ChapterStructure.vue'
 import SceneStoryboard from '../components/structure/SceneStoryboard.vue'
+import StoryCanvas from '../components/story-canvas/StoryCanvas.vue'
 import Timeline from '../components/timeline/Timeline.vue'
 import { usePaneWidths } from '../composables/usePaneWidths'
 import { rememberWork } from '../lastWork'
@@ -84,6 +85,31 @@ const pendingCast = computed(
 const railNodes = ref<RailNode[]>([])
 const railActiveId = ref('')
 const railCollapsed = ref(false)
+const storyRef = ref<InstanceType<typeof StoryCanvas> | null>(null)
+const deskRef = ref<InstanceType<typeof CharacterDesk> | null>(null)
+const fromStory = ref(false)
+watch(() => work.bundle?.id, () => { fromStory.value = false })
+function showStory() {
+  if (work.midView === 'storyCanvas') return
+  const origin = work.midView
+  const person = origin === 'cast' ? work.relationView?.characterId || deskRef.value?.selectedCharacter() : undefined
+  const ev = origin === 'timeline' ? timelineRef.value?.selectedEvent() : undefined
+  const range = origin === 'write' ? bodyRef.value?.selectedRange() : undefined
+  const chapterId = ev?.chapterId || work.timelineView?.chapterId || work.relationView?.chapterId || work.chapter?.id
+  work.midView = 'storyCanvas'
+  if (!fromStory.value || origin !== 'write') {
+    storyRef.value?.open({ chapterId, person, eventId: ev?.id, range })
+  }
+  fromStory.value = false
+}
+function readStory(id: string, start?: number, quote?: string) {
+  void readTimeline(id, start, quote)
+  returnTimeline.value = ''
+  fromStory.value = true
+}
+function importStory() {
+  document.querySelector<HTMLTextAreaElement>('.import-box')?.focus()
+}
 const timelineRef = ref<InstanceType<typeof Timeline> | null>(null)
 const bodyRef = ref<InstanceType<typeof ChapterBody> | null>(null)
 const readingOffset = ref(0)
@@ -194,6 +220,7 @@ async function createSelectionEvent(payload: { start: number; quote: string; has
 }
 
 let railRequest = 0
+watch(() => agent.contentRev, () => { void loadRail() })
 async function loadRail() {
   const request = ++railRequest
   if (!work.chapter) {
@@ -312,12 +339,17 @@ function citeChapter(ch: Chapter) {
 
 function selectChapter(id: string, opts?: { openWrite?: boolean }) {
   if (!id) return
+  if (work.midView === 'storyCanvas' && !opts?.openWrite) {
+    storyRef.value?.open({ chapterId: id })
+    return
+  }
   work.chapterId = id
   work.highlightLabels = []
   work.highlightOffset = null
   showDiff.value = false
   impact.value = ''
   const stay =
+    work.midView === 'storyCanvas' ||
     work.midView === 'structure' ||
     work.midView === 'storyboard' ||
     work.midView === 'timeline' ||
@@ -766,21 +798,23 @@ async function loadOverview() {
     />
 
     <main class="mid">
-      <div class="mid-bar">
+      <div class="mid-bar" style="overflow-x:auto;white-space:nowrap">
+        <button class="tab" :class="{active:work.midView === 'storyCanvas'}" type="button" @click="showStory">故事画布</button>
         <button class="tab" :class="{ active: work.midView === 'setup' }" type="button" @click="showSetup">定调</button>
         <button class="tab" :class="{ active: work.midView === 'cast' || work.midView === 'canvas' }" type="button" @click="showCast">角色</button>
         <button class="tab" :class="{ active: work.midView === 'structure' }" type="button" @click="showStructure">章纲</button>
         <button class="tab" :class="{ active: work.midView === 'storyboard' }" type="button" @click="showStoryboard">故事板</button>
         <button class="tab" :class="{ active: work.midView === 'write' }" type="button" @click="showWrite">正文</button>
         <button class="tab" :class="{ active: work.midView === 'timeline' }" type="button" @click="showTimeline">时间线</button>
-        <span class="hint" v-if="work.midView === 'canvas'">点角色聚光故事板 · 双击跳出场 · 空格/中键平移</span>
+        <span v-if="work.midView==='storyCanvas'" class="hint">只读 · 选人看交集</span>
+        <span class="hint" v-else-if="work.midView === 'canvas'">点角色聚光故事板 · 双击跳出场 · 空格/中键平移</span>
         <span class="hint" v-else-if="work.midView === 'setup'">类型 / 章数 / 总字数 → 每章建议字数 · Agent 默认挂钩</span>
         <span class="hint" v-else-if="work.midView === 'cast'">选章查看出场人物和关系变化</span>
         <span class="hint" v-else-if="work.midView === 'structure'">章纲 + 场景链 · 少字控多字 · 聚光同步高亮</span>
         <span class="hint" v-else-if="work.midView === 'storyboard'">左→右 = 正文序 · 点出场芯片聚光 · 与章纲共数据</span>
         <span class="hint" v-else-if="work.midView === 'timeline'">全书看章节 · 本章按原文顺序浏览</span>
         <span class="hint" v-else>{{ work.chapter?.title || '正文' }}{{ work.readMode ? ' · 阅读' : locked ? ' · 确认稿只读' : ' · 手改留在本章' }}</span>
-        <div v-if="work.bundle.chapters.length > 1" class="ch-switch" title="切换当前章（章纲 / 故事板 / 时间线跟着换）">
+        <div v-if="work.midView!=='storyCanvas' && work.bundle.chapters.length > 1" class="ch-switch" title="切换当前章（章纲 / 故事板 / 时间线跟着换）">
           <button
             v-for="c in work.bundle.chapters"
             :key="c.id"
@@ -845,7 +879,8 @@ async function loadOverview() {
       </div>
       <div class="mid-body">
       <WorkSetup v-show="work.midView === 'setup'" />
-      <CharacterDesk
+      <StoryCanvas ref="storyRef" :key="'story-'+work.bundle.id" v-show="work.midView==='storyCanvas'" :dirty="dirtyChapter" @read="readStory" @create="addChapter" @import="importStory" @timeline="(id,event)=>timelineRef?.fromStory(id,event)" />
+      <CharacterDesk ref="deskRef"
         v-show="work.midView === 'cast' || work.midView === 'canvas'"
         :key="work.bundle.id"
         @drop="dropToCanvas"
@@ -884,6 +919,7 @@ async function loadOverview() {
         />
         <div v-else-if="work.chapter" class="write-with-rail">
           <div class="write-main">
+            <button v-if="fromStory" class="ghost appear-chip" @click="showStory">← 返回故事画布</button>
             <button v-if="returnTimeline === work.chapter.id" class="ghost appear-chip"
               @click="showTimeline">← 返回时间线</button>
             <ChapterBody

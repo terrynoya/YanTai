@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/hertz-contrib/sse"
 
+	"noveleditor/server/internal/agenttool"
 	"noveleditor/server/internal/assemble"
 	"noveleditor/server/internal/httperr"
 	"noveleditor/server/internal/id"
@@ -51,11 +53,14 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var req struct {
-		ChapterID           string   `json:"chapterId"`
-		WritingChapterIndex int      `json:"writingChapterIndex"`
-		Instruction         string   `json:"instruction"`
-		CitationIDs         []string `json:"citationIds"`
-		MaxChars            int      `json:"maxChars"`
+		ChapterID           string             `json:"chapterId"`
+		Canvas              *canvasAgentView   `json:"storyCanvasView"`
+		TimelineView        *agentTimelineView `json:"timelineView"`
+		RelationView        *relationView      `json:"relationView"`
+		WritingChapterIndex int                `json:"writingChapterIndex"`
+		Instruction         string             `json:"instruction"`
+		CitationIDs         []string           `json:"citationIds"`
+		MaxChars            int                `json:"maxChars"`
 	}
 	if err := c.BindAndValidate(&req); err != nil {
 		httperr.BadRequest(c, "请求体无效")
@@ -85,6 +90,10 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	if req.Canvas != nil {
+		a.runCanvasAgent(ctx, c, work, req.Canvas, req.Instruction)
+		return
+	}
 	var chapter model.Chapter
 	var chapterPtr *model.Chapter
 	if req.ChapterID != "" {
@@ -116,7 +125,7 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 	var rels []model.Relation
 	if len(parsed.Rels) > 0 {
 		a.DB.Where("work_id = ? AND id IN ?", work.ID, parsed.Rels).Find(&rels)
-		rels = relationsBefore(a.DB,work.ID,rels,chapterPtr)
+		rels = relationsBefore(a.DB, work.ID, rels, chapterPtr)
 		var extra []string
 		for _, r := range rels {
 			extra = append(extra, r.FromID, r.ToID)
@@ -285,16 +294,35 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 
 	instr := strings.TrimSpace(req.Instruction)
 	intent := detectInstructionIntent(instr)
+	rc.TimelineView = req.TimelineView
+	if (req.TimelineView != nil || len(parsed.Events) > 0) && intent == "general" {
+		intent = routeWorkspace(instr, true)
+	}
+	if (req.RelationView != nil || len(parsed.Rels) > 0) && intent == "general" {
+		if target := relationIntent(instr, true); target != "" {
+			intent = target
+		}
+	}
+	rc.RelationView = req.RelationView
 	if instr == "" {
 		instr = "请根据【作者指示】缺失时的默认：只汇报可用工具，不要擅自起草正文。"
 		intent = "general"
 	}
+	rc.Intent = intent
 	brief := assemble.MaterialBrief(in)
+	if req.TimelineView != nil {
+		brief += "\n时间线选择 " + agenttool.MustJSON(req.TimelineView)
+	}
 	msgs := []llm.Message{
 		{Role: "system", Content: agentSystemPrompt(intent)},
 		{Role: "user", Content: "【引用摘要】\n" + brief + "\n【作者指示】（必须优先执行）\n" + instr},
 	}
 	rc.Tools = rc.buildRegistry()
+	a.runToolLoop(ctx, rc, msgs)
+}
+
+func (a *API) runToolLoop(ctx context.Context, rc *agentRunCtx, msgs []llm.Message) {
+	intent, s, work, leaseID := rc.Intent, rc.Stream, rc.Work, rc.LeaseID
 	tools := rc.Tools.ForIntent(intent)
 	_ = writeSSE(s, "step", map[string]any{"kind": "intent", "text": "任务意图：" + intentLabel(intent)})
 	mutated := false
@@ -304,7 +332,7 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 			_ = writeSSE(s, "error", map[string]any{"message": "作品已在别处打开"})
 			return
 		}
-		if a.bindChanged(chapterPtr, parsed, fp) {
+		if !strings.HasPrefix(intent, "canvas_") && a.bindChanged(rc.Chapter, rc.Parsed, rc.FP) {
 			_ = writeSSE(s, "step", map[string]any{"kind": "abort", "text": httperr.Message(httperr.BindChanged)})
 			_ = writeSSE(s, "error", map[string]any{"code": httperr.BindChanged, "message": httperr.Message(httperr.BindChanged)})
 			return
@@ -315,30 +343,46 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 		if len(res.ToolCalls) == 0 {
-			// 建角色意图但模型只回了话：服务端兜底创建，避免引用在篮时误写成正文
-			if intent == "create_character" && round == 0 {
-				for _, call := range fallbackCreateCharacterCalls(instr) {
-					_ = writeSSE(s, "tool", map[string]any{
-						"name": call.Function.Name, "args": call.Function.Arguments, "status": "call",
-						"summary": "兜底调用 " + call.Function.Name,
-					})
-					out := rc.execTool(call.Function.Name, call.Function.Arguments)
-					if out.Mutated {
-						mutated = true
-						rc.FP = a.bindFingerprint(rc.Chapter, rc.Parsed)
-					}
-					st := "ok"
-					if !out.OK {
-						st = "err"
-					}
-					_ = writeSSE(s, "tool", map[string]any{
-						"name": call.Function.Name, "status": st, "summary": out.Summary, "data": out.Data,
-					})
+
+			if intent == "canvas_revision" || intent == "canvas_revision_read" {
+				if rc.Proposals > 0 {
+					res.Content = "已生成单场候选，请在提纲控文中比较并确认。尚未写入。"
+				} else if intent == "canvas_revision" {
+					res.Content = "未生成有效候选，提纲与正文均未修改。"
 				}
-				_ = writeSSE(s, "delta", map[string]any{"text": "已按指示在角色库添加角色（模型未调工具，已兜底执行）。"})
-				_ = writeSSE(s, "step", map[string]any{"kind": "done", "text": "执行结束"})
-				_ = writeSSE(s, "done", map[string]any{"ok": true, "mutated": mutated})
-				return
+			} else if intent == "canvas_scene" {
+				if rc.Proposals > 0 {
+					res.Content = fmt.Sprintf("已生成 %d 项画布候选，确认前不会写入。", rc.Proposals)
+				} else if !strings.ContainsAny(res.Content, "?？") {
+					res.Content = "未生成候选，画布和正文均未修改。请核对目标和范围。"
+				}
+			} else if intent == "canvas_relation" {
+				if rc.Proposals > 0 {
+					res.Content = fmt.Sprintf("已生成 %d 条关系候选，确认前不会写入。", rc.Proposals)
+				} else if !strings.ContainsAny(res.Content, "?？") {
+					res.Content = "未生成候选，关系和正文均未修改。请指定双方、方向、生效章节和关系变化。"
+				}
+			} else if intent == "timeline" {
+				if rc.Proposals > 0 {
+					res.Content = fmt.Sprintf("已生成 %d 项时间线候选，请核对后确认。尚未写入。", rc.Proposals)
+				} else if !strings.ContainsAny(res.Content, "?？") {
+					res.Content = "未生成可确认的时间线变更，请核对章节、事件或伏笔和操作。"
+				}
+			} else if !mutated && (intent == "create_character" || intent == "scene_options" || intent == "scenes" || intent == "outline" || intent == "setup" || intent == "chapter" || intent == "compound") {
+				_ = writeSSE(s, "step", map[string]any{"kind": "warn", "text": "本轮没有保存作品变更。"})
+			}
+			if intent == "relations" && !mutated {
+				if round == 0 && a.LLM.Enabled() {
+					msgs = append(msgs, llm.Message{Role: "assistant", Content: res.Content}, llm.Message{Role: "user", Content: "尚未保存。请先使用 list_relations 核对已有关系，再执行或询问缺少的信息。"})
+					continue
+				}
+				_ = writeSSE(s, "step", map[string]any{"kind": "warn", "text": "本轮没有保存任何关系变化，正文未改动。"})
+				if !strings.ContainsAny(res.Content, "?？") {
+					res.Content = "未保存关系变化，请明确双方角色、生效章节和关系状态。"
+				}
+				if !a.LLM.Enabled() {
+					res.Content = "离线模式无法解析关系修改，请在角色 → 关系演变中记录变化。"
+				}
 			}
 			if res.Content != "" {
 				_ = writeSSE(s, "delta", map[string]any{"text": res.Content})
@@ -382,6 +426,32 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 
 func intentLabel(intent string) string {
 	switch intent {
+	case "canvas_scene", "canvas_scene_read", "canvas_revision", "canvas_revision_read":
+		return "故事画布 · 场景与因果"
+	case "canvas_relation":
+		return "画布关系 · 仅生成候选"
+	case "canvas_relation_read":
+		return "画布关系 · 只读"
+	case "canvas_read":
+		return "故事画布 · 只读查询"
+	case "scene_options":
+		return "场景备选方案"
+	case "scene_draft":
+		return "单场正文草稿"
+	case "timeline":
+		return "时间线与伏笔 · 待确认"
+	case "timeline_read":
+		return "查询时间线与伏笔"
+	case "chapter":
+		return "章节管理"
+	case "outline":
+		return "章纲维护"
+	case "compound":
+		return "多项资料维护"
+	case "relations":
+		return "维护角色关系演变（不改正文）"
+	case "relations_read":
+		return "查看关系演变（只读）"
 	case "create_character":
 		return "维护角色库（禁止起草正文）"
 	case "setup":
@@ -529,6 +599,23 @@ func (a *API) AcceptDraft(ctx context.Context, c *app.RequestContext) {
 	now := time.Now()
 	scenes := a.listSceneUnits(ch.WorkID, ch.ID)
 	if draft.SceneID != "" {
+		var bindings []model.SceneBinding
+		if err := a.DB.Where("work_id=? AND chapter_id=?", ch.WorkID, ch.ID).Find(&bindings).Error; err != nil {
+			httperr.Internal(c, "无法核对场景范围")
+			return
+		}
+		for _, binding := range bindings {
+			valid := false
+			for _, row := range scenes {
+				if row.ID == binding.SceneID && row.BodyStart >= 0 && row.BodyEnd > row.BodyStart && row.BodyEnd <= runeLen(ch.Body) && binding.BodyDigest == digest(ch.Body) && binding.QuoteDigest == digest(sliceRunes(ch.Body, row.BodyStart, row.BodyEnd)) {
+					valid = true
+				}
+			}
+			if !valid {
+				httperr.Conflict(c, "本章存在已失效的场景绑定，请先在故事画布核实范围")
+				return
+			}
+		}
 		var err error
 		scenes, err = applySceneBodyReplace(&ch, scenes, draft.SceneID, draft.Content)
 		if err != nil {

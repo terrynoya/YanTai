@@ -160,6 +160,11 @@ func applyTimeline(tx *gorm.DB, work string, in timelineInput, preview bool, out
 	default:
 		return errors.New("不支持的事件操作")
 	}
+	if in.Op == "archive" || in.Op == "move_chapter" || in.Op == "edit" && in.ChapterID != "" {
+		if err := checkCanvasEvent(tx, work, old.ID, in.ChapterID, in.Op == "archive"); err != nil {
+			return err
+		}
+	}
 	out.ID = e.ID
 	derived := old.Source == "plan" || old.Source == "confirm"
 	if in.Op == "archive" {

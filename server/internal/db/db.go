@@ -45,11 +45,16 @@ func Open(path string) (*gorm.DB, error) {
 		&model.WorkSnapshotChapter{},
 		&model.ChapterOutline{},
 		&model.SceneUnit{},
+		&model.RelationStageSource{}, &model.CanvasChange{}, &model.CanvasPreview{}, &model.CanvasReview{},
+		&model.EventPresentation{}, &model.EventCause{}, &model.SceneBinding{}, &model.SceneRelationTurn{},
 	); err != nil {
 		return nil, err
 	}
 	// Bind only the oldest legacy summary per source. Never discard duplicate rows.
 	if err := gdb.Transaction(func(tx *gorm.DB) error {
+		if err := migrateCanvasC(tx); err != nil {
+			return err
+		}
 		if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS timeline_origin ON events(work_id,origin_key) WHERE origin_key <> ''`).Error; err != nil {
 			return err
 		}

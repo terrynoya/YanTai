@@ -4,13 +4,34 @@ import { api, type Character, type Chapter, type Page, type Relation, type WorkB
 
 export const useWorkStore = defineStore('work', () => {
   const bundle = ref<WorkBundle | null>(null)
+  const canvasRevision = ref<import('../components/story-canvas/revision').Revision>()
+  const canvasSplit = ref<import('../components/story-canvas/relation').Preview>()
+  const storyCanvasView = ref<{
+    sceneRevision?: string
+    dirty?: boolean
+    sceneLens?: boolean
+    causeId?: string
+    sceneId?: string
+    relationLens?: boolean
+    relationId?: string
+    scope: 'through' | 'author'
+    throughChapterId: string
+    browseChapterId: string
+    fromChapterId: string
+    focusIds: string[]
+    eventId: string
+    includePlans: boolean
+    viewRevision: string
+  }>()
+  const timelineView = ref<{ chapterId?: string; eventId?: string; mode: string; axis: string }>()
+  const relationView = ref<{ relationId?: string; characterId?: string; chapterId?: string }>()
   const pageId = ref('')
   const chapterId = ref('')
   const highlightLabels = ref<string[]>([])
   const highlightOffset = ref<number | null>(null)
   const focusCastId = ref('')
   const cursorRune = ref<number | null>(null)
-  const midView = ref<'canvas' | 'write' | 'timeline' | 'structure' | 'storyboard' | 'cast' | 'setup'>('cast')
+  const midView = ref<'storyCanvas' | 'canvas' | 'write' | 'timeline' | 'structure' | 'storyboard' | 'cast' | 'setup'>('cast')
   const readMode = ref(false)
   const error = ref('')
 
@@ -33,6 +54,15 @@ export const useWorkStore = defineStore('work', () => {
     highlightOffset.value = null
     focusCastId.value = ''
     cursorRune.value = null
+  }
+
+  // Agent metadata writes must preserve live editor objects, including unsaved prose.
+  async function refreshMetadata(id: string) {
+    const next = await api.get<WorkBundle>(`/api/v1/works/${id}`)
+    if (bundle.value?.id !== id) return
+    const local = new Map(bundle.value.chapters.map(ch => [ch.id, ch]))
+    next.chapters = next.chapters.map(ch => local.get(ch.id) ?? ch)
+    bundle.value = next
   }
 
   function replaceChar(ch: Character) {
@@ -93,6 +123,12 @@ export const useWorkStore = defineStore('work', () => {
   return {
     bundle,
     pageId,
+    canvasRevision,
+    canvasSplit,
+    storyCanvasView,
+    timelineView,
+    refreshMetadata,
+    relationView,
     chapterId,
     highlightLabels,
     highlightOffset,

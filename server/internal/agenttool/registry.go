@@ -11,9 +11,10 @@ import (
 type Risk string
 
 const (
-	RiskRead   Risk = "read"
-	RiskMutate Risk = "mutate"
-	RiskDraft  Risk = "draft"
+	RiskPreview Risk = "preview"
+	RiskRead    Risk = "read"
+	RiskMutate  Risk = "mutate"
+	RiskDraft   Risk = "draft"
 )
 
 // Result 与 handler.toolOutcome 对齐，便于 SSE 上报。
@@ -38,14 +39,13 @@ type Def struct {
 	Required    []string
 	Domain      string
 	Risk        Risk
-	IntentTags  []string
 	Run         RunFunc
 }
 
 // Registry 进程内能力目录。
 type Registry struct {
-	mu   sync.RWMutex
-	defs map[string]Def
+	mu    sync.RWMutex
+	defs  map[string]Def
 	order []string
 }
 
@@ -80,9 +80,7 @@ func (r *Registry) Specs() []llm.Tool {
 }
 
 func (r *Registry) ForIntent(intent string) []llm.Tool {
-	if intent == "" || intent == "general" {
-		return r.Specs()
-	}
+
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []llm.Tool
@@ -92,37 +90,61 @@ func (r *Registry) ForIntent(intent string) []llm.Tool {
 			out = append(out, d.toLLM())
 		}
 	}
-	if len(out) == 0 {
-		return r.Specs()
-	}
+
 	return out
 }
 
 func matchIntent(d Def, intent string) bool {
-	if d.Domain == intent {
-		return true
+	if intent == "canvas_revision" || intent == "canvas_revision_read" {
+		return d.Domain == "story_canvas" && (d.Name == "read_revision_context" && d.Risk == RiskRead || intent == "canvas_revision" && d.Name == "preview_revision" && d.Risk == RiskPreview)
 	}
-	for _, t := range d.IntentTags {
-		if t == intent {
+	if intent == "canvas_scene" || intent == "canvas_scene_read" {
+		return d.Domain == "story_canvas" && (d.Risk == RiskRead && (d.Name == "read_story_canvas" || d.Name == "read_canvas_evidence" || d.Name == "read_canvas_scenes") || intent == "canvas_scene" && d.Name == "preview_canvas_scene" && d.Risk == RiskPreview)
+	}
+	if intent == "canvas_relation" || intent == "canvas_relation_read" {
+		if d.Domain != "story_canvas" {
+			return false
+		}
+		if d.Risk == RiskRead {
+			return d.Name == "read_story_canvas" || d.Name == "read_canvas_evidence" || d.Name == "read_canvas_relations"
+		}
+		return intent == "canvas_relation" && d.Name == "preview_canvas_relation" && d.Risk == RiskPreview
+	}
+	if intent == "canvas_read" {
+		return d.Risk == RiskRead && d.Domain == "story_canvas" && (d.Name == "read_story_canvas" || d.Name == "read_canvas_evidence")
+	}
+	if intent == "relations" || intent == "relations_read" {
+		if d.Risk == RiskRead && (d.Name == "list_characters" || d.Name == "list_chapters") {
 			return true
 		}
+		return d.Domain == "relations" && (d.Risk == RiskRead || (intent == "relations" && d.Risk == RiskMutate))
+	}
+	if d.Risk == RiskPreview {
+		return intent == "timeline" && d.Domain == "timeline"
+	}
+	if d.Risk == RiskDraft {
+		return intent == "draft" && d.Name == "draft_chapter_body" || intent == "scene_draft" && d.Name == "draft_scene_body"
+	}
+	if d.Risk == RiskRead {
+		if intent == "draft" || intent == "scene_draft" {
+			return d.Name == "list_characters" || d.Name == "list_chapters" || d.Name == "list_scenes" || d.Name == "get_work_setup" || d.Name == "analyze"
+		}
+		return d.Name != "read_relation_chapter"
+	}
+	if d.Risk != RiskMutate {
+		return false
 	}
 	switch intent {
 	case "create_character":
-		return d.Domain == "cast" && d.Risk != RiskDraft
-	case "setup":
-		return d.Domain == "setup" || d.Name == "list_chapters"
-	case "scenes":
-		return d.Domain == "scenes" || d.Name == "list_chapters" || d.Name == "upsert_outline" || d.Name == "list_characters"
-	case "draft":
-		return d.Risk == RiskDraft || d.Name == "list_characters" || d.Name == "list_chapters" ||
-			d.Name == "upsert_outline" || d.Name == "analyze" || d.Domain == "scenes" ||
-			d.Name == "draft_scene_body"
-	case "analyze":
-		return d.Risk == RiskRead && (d.Domain == "body" || d.Domain == "scenes" || d.Name == "list_characters" || d.Name == "list_chapters" || d.Name == "analyze" || d.Name == "get_work_setup")
-	default:
-		return false
+		return d.Domain == "cast"
+	case "scene_options":
+		return d.Name == "fork_scenes"
+	case "compound":
+		return d.Domain == "cast" || d.Domain == "outline"
+	case "chapter", "setup", "scenes", "outline":
+		return d.Domain == intent
 	}
+	return false
 }
 
 func (r *Registry) Exec(name string, argsJSON string) Result {
@@ -133,8 +155,13 @@ func (r *Registry) Exec(name string, argsJSON string) Result {
 		return Result{OK: false, Summary: "未知工具 " + name, Content: "unknown tool"}
 	}
 	var args map[string]any
-	_ = json.Unmarshal([]byte(argsJSON), &args)
+	if argsJSON != "" && json.Unmarshal([]byte(argsJSON), &args) != nil {
+		return Errf("工具参数格式错误", "invalid JSON")
+	}
 	if args == nil {
+		if d.Risk != RiskRead {
+			return Errf("缺少工具参数", "expected JSON object")
+		}
 		args = map[string]any{}
 	}
 	return d.Run(args)

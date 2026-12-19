@@ -75,11 +75,13 @@ func (a *API) GetChapterRail(ctx context.Context, c *app.RequestContext) {
 		httperr.NotFound(c, "章节不存在")
 		return
 	}
+	c.JSON(consts.StatusOK, a.chapterRail(ch))
+}
+func (a *API) chapterRail(ch model.Chapter) railView {
 	length := utf8.RuneCountInString(ch.Body)
 	out := railView{ChapterID: ch.ID, Idx: ch.Idx, Length: length, Nodes: []railNode{}}
 	if length == 0 {
-		c.JSON(consts.StatusOK, out)
-		return
+		return out
 	}
 
 	var raw []railNode
@@ -214,7 +216,7 @@ func (a *API) GetChapterRail(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 	out.Nodes = nodes
-	c.JSON(consts.StatusOK, out)
+	return out
 }
 
 func (a *API) characterNames(workID string, ids []string) []string {

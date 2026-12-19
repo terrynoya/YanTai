@@ -98,37 +98,50 @@ func validatePoint(db *gorm.DB, work string, p model.ThreadPoint) (int, error) {
 	}
 	return chapter.Idx, nil
 }
+
+type plantInput struct {
+	Title     string `json:"title"`
+	Planted   int    `json:"plantedChapter"`
+	Due       int    `json:"dueChapter"`
+	ChapterID string `json:"chapterId"`
+	EventID   string `json:"eventId"`
+	Note      string `json:"note"`
+}
+
+func preparePlant(tx *gorm.DB, workID string, req plantInput, th *model.NarrativeThread) error {
+	if strings.TrimSpace(req.Title) == "" {
+		return errors.New("请填写线索标题")
+	}
+	*th = model.NarrativeThread{ID: id.New(), WorkID: workID, Title: strings.TrimSpace(req.Title), Kind: "hook", Status: "open", PlantID: req.ChapterID, PlantedChapter: req.Planted, DueChapter: req.Due}
+	bindThread(tx, th)
+	p := model.ThreadPoint{Kind: "plant", ChapterID: th.PlantID, EventID: req.EventID, Note: strings.TrimSpace(req.Note)}
+	idx, err := validatePoint(tx, workID, p)
+	if err != nil {
+		return err
+	}
+	if req.Due < 0 || req.Due > 0 && req.Due < idx {
+		return errors.New("预计回收章不能早于埋设章")
+	}
+	th.PlantedChapter = idx
+	th.Points = []model.ThreadPoint{p}
+	return nil
+}
 func (a *API) CreateNarrativeThread(_ context.Context, c *app.RequestContext) {
 	work, err := a.loadWork(c.Param("id"))
 	if err != nil {
 		httperr.NotFound(c, "作品不存在")
 		return
 	}
-	var req struct {
-		Title     string `json:"title"`
-		Planted   int    `json:"plantedChapter"`
-		Due       int    `json:"dueChapter"`
-		ChapterID string `json:"chapterId"`
-		EventID   string `json:"eventId"`
-		Note      string `json:"note"`
-	}
+	var req plantInput
 	if c.BindAndValidate(&req) != nil || strings.TrimSpace(req.Title) == "" {
 		httperr.BadRequest(c, "请填写线索标题")
 		return
 	}
-	th := model.NarrativeThread{ID: id.New(), WorkID: work.ID, Title: strings.TrimSpace(req.Title), Kind: "hook", Status: "open", PlantID: req.ChapterID, PlantedChapter: req.Planted, DueChapter: req.Due}
+	var th model.NarrativeThread
 	err = a.DB.Transaction(func(tx *gorm.DB) error {
-		bindThread(tx, &th)
-		p := model.ThreadPoint{Kind: "plant", ChapterID: th.PlantID, EventID: req.EventID, Note: strings.TrimSpace(req.Note)}
-		idx, err := validatePoint(tx, work.ID, p)
-		if err != nil {
+		if err := preparePlant(tx, work.ID, req, &th); err != nil {
 			return err
 		}
-		if req.Due < 0 || req.Due > 0 && req.Due < idx {
-			return errors.New("预计回收章不能早于埋设章")
-		}
-		th.PlantedChapter = idx
-		th.Points = []model.ThreadPoint{p}
 		return tx.Create(&th).Error
 	})
 	if err != nil {
@@ -138,6 +151,9 @@ func (a *API) CreateNarrativeThread(_ context.Context, c *app.RequestContext) {
 	c.JSON(201, th)
 }
 func changeThread(tx *gorm.DB, key, op string, in pointInput) (model.NarrativeThread, error) {
+	return updateThread(tx, key, op, in, false)
+}
+func updateThread(tx *gorm.DB, key, op string, in pointInput, preview bool) (model.NarrativeThread, error) {
 	var row model.NarrativeThread
 	if err := tx.Where("id=?", key).First(&row).Error; err != nil {
 		return row, errors.New("线索不存在")
@@ -209,6 +225,9 @@ func changeThread(tx *gorm.DB, key, op string, in pointInput) (model.NarrativeTh
 		}
 	default:
 		return row, errors.New("无效线索操作")
+	}
+	if preview {
+		return row, nil
 	}
 	row.Version++
 	result := tx.Model(&model.NarrativeThread{}).Where("id=? AND version=?", key, row.Version-1).Select("Status", "PlantID", "DueID", "PlantedChapter", "DueChapter", "Points", "Version").Updates(&row)

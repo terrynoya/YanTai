@@ -23,6 +23,9 @@ func (a *API) GetOverview(ctx context.Context, c *app.RequestContext) {
 		httperr.NotFound(c, "作品不存在")
 		return
 	}
+	c.JSON(consts.StatusOK, a.workOverview(work))
+}
+func (a *API) workOverview(work model.Work) map[string]any {
 	var chapters []model.Chapter
 	a.DB.Where("work_id = ?", work.ID).Order("idx asc").Find(&chapters)
 	confirmed, draft, words := 0, 0, 0
@@ -149,7 +152,7 @@ func (a *API) GetOverview(ctx context.Context, c *app.RequestContext) {
 		hints = append(hints, overviewHint{Kind: "warn", Text: "已钉死但尚未出场：" + strings.Join(names, "、")})
 	}
 
-	c.JSON(consts.StatusOK, map[string]any{
+	return map[string]any{
 		"confirmedChapters": confirmed,
 		"draftChapters":     draft,
 		"wordCount":         words,
@@ -168,7 +171,7 @@ func (a *API) GetOverview(ctx context.Context, c *app.RequestContext) {
 		"debutOrder":        debuts,
 		"neverAppeared":     never,
 		"hints":             hints,
-	})
+	}
 }
 
 type manifestLine struct {

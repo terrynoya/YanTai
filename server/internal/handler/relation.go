@@ -35,82 +35,96 @@ func (a *API) AddRelationStage(_ context.Context, c *app.RequestContext) {
 var errStageConflict = errors.New("该章的关系已经变化，请刷新后选择对应记录修正")
 var errEndpoints = errors.New("请选择本作品中两个不同的有效角色")
 
+var errRelationInput = errors.New("请填写关系类型（1–80 字）及有效的生效范围")
+
 func (a *API) saveRelation(c *app.RequestContext, relID string) {
 	var in relationInput
-	if c.BindAndValidate(&in) != nil || strings.TrimSpace(in.Kind) == "" || utf8.RuneCountInString(in.Kind) > 80 ||
-		(relID != "" && in.ChapterID == "") || (relID == "" && in.ReplaceID != "") {
-		httperr.BadRequest(c, "请填写关系类型（1–80 字）及有效的生效范围")
+	if c.BindAndValidate(&in) != nil {
+		httperr.BadRequest(c, errRelationInput.Error())
 		return
 	}
-	workID := c.Param("id")
-	var out []model.Relation
-	err := a.DB.Transaction(func(tx *gorm.DB) error {
-		var work model.Work
-		if err := tx.First(&work, "id = ?", workID).Error; err != nil {
-			return err
-		}
-		now := time.Now()
-		r := model.Relation{ID: id.New(), WorkID: workID, FromID: in.FromID, ToID: in.ToID, CreatedAt: now, UpdatedAt: now}
-		if relID != "" {
-			r = model.Relation{}
-			if err := tx.First(&r, "id = ? AND work_id = ?", relID, workID).Error; err != nil {
-				return err
-			}
-		}
-		var n int64
-		if err := tx.Model(&model.Character{}).Where("work_id = ? AND id IN ? AND COALESCE(status,'') <> 'ignored'", workID, []string{r.FromID, r.ToID}).Count(&n).Error; err != nil {
-			return err
-		}
-		if n != 2 {
-			return errEndpoints
-		}
-		if in.ChapterID == "" {
-			r.Kind, r.Note = strings.TrimSpace(in.Kind), strings.TrimSpace(in.Note)
-		}
-		if relID == "" {
-			if err := tx.Create(&r).Error; err != nil {
-				return err
-			}
-		} else if err := tx.Model(&r).Update("updated_at", now).Error; err != nil {
-			return err
-		}
-		if in.ChapterID != "" {
-			var ch model.Chapter
-			if err := tx.First(&ch, "id = ? AND work_id = ?", in.ChapterID, workID).Error; err != nil {
-				return err
-			}
-			var active []model.StateLedger
-			if err := tx.Where("work_id=? AND relation_id=? AND chapter_id=? AND field='relation' AND status='active'", workID, r.ID, ch.ID).Find(&active).Error; err != nil {
-				return err
-			}
-			if len(active) > 1 || (len(active) == 0 && in.ReplaceID != "") || (len(active) == 1 && in.ReplaceID != active[0].ID) {
-				return errStageConflict
-			}
-			if len(active) == 1 {
-				if err := tx.Model(&active[0]).Update("status", "superseded").Error; err != nil {
-					return err
-				}
-			}
-			stage := model.StateLedger{ID: id.New(), WorkID: workID, RelationID: r.ID, ChapterID: ch.ID, FromChapter: ch.Idx, Field: "relation", Value: strings.TrimSpace(in.Kind), Note: strings.TrimSpace(in.Note), Source: "author", Status: "active", CreatedAt: now}
-			if err := tx.Create(&stage).Error; err != nil {
-				return err
-			}
-		}
-		out = []model.Relation{r}
-		return attachStages(tx, workID, out)
-	})
+	out, err := a.writeRelation(c.Param("id"), relID, in)
 	switch {
 	case errors.Is(err, errStageConflict):
 		httperr.Conflict(c, err.Error())
-	case errors.Is(err, errEndpoints):
+	case errors.Is(err, errEndpoints), errors.Is(err, errRelationInput):
 		httperr.BadRequest(c, err.Error())
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		httperr.NotFound(c, "作品、关系或章节不存在")
 	case err != nil:
 		httperr.Internal(c, "保存关系失败")
 	default:
-		c.JSON(consts.StatusCreated, out[0])
+		c.JSON(consts.StatusCreated, out)
 	}
+}
+
+func (a *API) writeRelation(workID, relID string, in relationInput) (model.Relation, error) {
+	var out model.Relation
+	err := a.DB.Transaction(func(tx *gorm.DB) error { return writeRelationTx(tx, workID, relID, in, &out) })
+	return out, err
+}
+func writeRelationTx(tx *gorm.DB, workID, relID string, in relationInput, out *model.Relation) error {
+	if strings.TrimSpace(in.Kind) == "" || utf8.RuneCountInString(in.Kind) > 80 ||
+		(relID != "" && in.ChapterID == "") || (relID == "" && in.ReplaceID != "") {
+		return errRelationInput
+	}
+	var work model.Work
+	if err := tx.First(&work, "id = ?", workID).Error; err != nil {
+		return err
+	}
+	now := time.Now()
+	r := model.Relation{ID: id.New(), WorkID: workID, FromID: in.FromID, ToID: in.ToID, CreatedAt: now, UpdatedAt: now}
+	if relID != "" {
+		r = model.Relation{}
+		if err := tx.First(&r, "id = ? AND work_id = ?", relID, workID).Error; err != nil {
+			return err
+		}
+	}
+	var n int64
+	if err := tx.Model(&model.Character{}).Where("work_id = ? AND id IN ? AND COALESCE(status,'') <> 'ignored'", workID, []string{r.FromID, r.ToID}).Count(&n).Error; err != nil {
+		return err
+	}
+	if n != 2 {
+		return errEndpoints
+	}
+	if in.ChapterID == "" {
+		r.Kind, r.Note = strings.TrimSpace(in.Kind), strings.TrimSpace(in.Note)
+	}
+	if relID == "" {
+		if err := tx.Create(&r).Error; err != nil {
+			return err
+		}
+	} else if err := tx.Model(&r).Update("updated_at", now).Error; err != nil {
+		return err
+	}
+	if in.ChapterID != "" {
+		var ch model.Chapter
+		if err := tx.First(&ch, "id = ? AND work_id = ?", in.ChapterID, workID).Error; err != nil {
+			return err
+		}
+		var active []model.StateLedger
+		if err := tx.Where("work_id=? AND relation_id=? AND chapter_id=? AND field='relation' AND status='active'", workID, r.ID, ch.ID).Find(&active).Error; err != nil {
+			return err
+		}
+		if len(active) > 1 || (len(active) == 0 && in.ReplaceID != "") || (len(active) == 1 && in.ReplaceID != active[0].ID) {
+			return errStageConflict
+		}
+		if len(active) == 1 {
+			if err := tx.Model(&active[0]).Update("status", "superseded").Error; err != nil {
+				return err
+			}
+		}
+		stage := model.StateLedger{ID: id.New(), WorkID: workID, RelationID: r.ID, ChapterID: ch.ID, FromChapter: ch.Idx, Field: "relation", Value: strings.TrimSpace(in.Kind), Note: strings.TrimSpace(in.Note), Source: "author", Status: "active", CreatedAt: now}
+		if err := tx.Create(&stage).Error; err != nil {
+			return err
+		}
+	}
+	rows := []model.Relation{r}
+	if err := attachStages(tx, workID, rows); err != nil {
+		return err
+	}
+	*out = rows[0]
+	return nil
 }
 
 // Resolve stable chapter IDs against the current order, including backfilled stages.
@@ -150,9 +164,21 @@ func relationsBefore(db *gorm.DB, workID string, rels []model.Relation, chapter 
 	if attachStages(db, workID, rels) != nil {
 		return nil
 	}
+	var chapters []model.Chapter
+	if db.Select("id,idx").Where("work_id=?", workID).Find(&chapters).Error != nil {
+		return nil
+	}
+	ids := map[string]int{}
+	for _, ch := range chapters {
+		ids[ch.ID] = ch.Idx
+	}
+	turns, err := readTurns(db, workID, ids)
+	if err != nil {
+		return nil
+	}
 	var result []model.Relation
 	for _, r := range rels {
-		for _, stage := range r.Stages {
+		for _, stage := range chronologicalStages(r, turns[r.ID]) {
 			if chapter != nil && stage.FromChapter >= chapter.Idx {
 				break
 			}

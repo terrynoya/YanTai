@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { api, type StoryThread } from '../../api'
 import { useAgentStore } from '../../stores/agent'
 import { useCitationStore } from '../../stores/citation'
@@ -522,7 +522,12 @@ function switchView(next: keyof typeof modes) {
   if (next === 'lanes') axis.value = 'story'
   if (next === 'cards') axis.value = 'chapter'
 }
-defineExpose({ fromSelection, fromRail })
+function fromStory(id: string, eventId?: string) {
+  reading.value = undefined
+  work.midView = 'timeline'
+  enter(id, eventId)
+}
+defineExpose({ fromSelection, fromRail, fromStory, selectedEvent: () => eventById.value.get(selected.value) })
 async function saved(id: string) {
   const removed = selected.value
   editor.value = undefined
@@ -558,6 +563,15 @@ watch(full, (enabled) => {
   else window.removeEventListener('keydown', escape)
   void locate()
 })
+watchEffect(() => {
+  work.timelineView = work.midView === 'timeline' ? {
+    mode: mode.value,
+    axis: axis.value,
+    chapterId: mode.value === 'outline' ? browsing.value || undefined : undefined,
+    eventId: mode.value !== 'threads' ? selected.value || undefined : undefined,
+  } : undefined
+})
+onUnmounted(() => { work.timelineView = undefined })
 onUnmounted(() => window.removeEventListener('keydown', escape))
 watch(
   () => work.bundle?.id,

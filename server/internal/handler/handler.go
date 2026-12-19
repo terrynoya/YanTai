@@ -14,8 +14,9 @@ type API struct {
 	Cfg config.Config
 	LLM *llm.Client
 
-	genMu sync.Mutex
-	genOn map[string]bool
+	relationPreviews relationPreviewCache
+	genMu            sync.Mutex
+	genOn            map[string]bool
 }
 
 func New(db *gorm.DB, cfg config.Config) *API {

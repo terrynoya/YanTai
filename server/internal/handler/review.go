@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -64,6 +65,9 @@ func (a *API) GetReview(ctx context.Context, c *app.RequestContext) {
 		httperr.NotFound(c, "作品不存在")
 		return
 	}
+	c.JSON(consts.StatusOK, a.workReview(work))
+}
+func (a *API) workReview(work model.Work) map[string]any {
 	var chars []model.Character
 	a.DB.Where("work_id = ?", work.ID).Order("created_at asc").Find(&chars)
 	var chapters []model.Chapter
@@ -113,14 +117,14 @@ func (a *API) GetReview(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 
-	c.JSON(consts.StatusOK, map[string]any{
+	return map[string]any{
 		"pending":      pending,
 		"noAppearance": none,
 		"mergePairs":   review.Suggest(names, 24),
 		"pinned":       pinned,
 		"ignored":      ignored,
 		"targets":      targets,
-	})
+	}
 }
 
 func (a *API) PinCharacter(ctx context.Context, c *app.RequestContext) {
@@ -151,6 +155,10 @@ func (a *API) IgnoreCharacter(ctx context.Context, c *app.RequestContext) {
 	ch, err := a.loadChar(c.Param("id"))
 	if err != nil {
 		httperr.NotFound(c, "角色不存在")
+		return
+	}
+	if canvasCharacterLinked(a.DB, ch.WorkID, ch.ID) {
+		httperr.Conflict(c, "角色存在场景安排或场末关系，请先解除")
 		return
 	}
 	ch.Status = "ignored"
@@ -187,6 +195,9 @@ func (a *API) MergeCharacter(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	err = a.DB.Transaction(func(tx *gorm.DB) error {
+		if canvasCharacterLinked(tx, src.WorkID, src.ID) {
+			return fmt.Errorf("角色存在场景安排或场末关系，请先解除")
+		}
 		aliases := parseAliases(dst.AliasesJSON)
 		aliases = appendAlias(aliases, src.Name)
 		for _, al := range parseAliases(src.AliasesJSON) {

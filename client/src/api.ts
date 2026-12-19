@@ -52,7 +52,7 @@ async function parse<T>(res: Response): Promise<T> {
 }
 
 export const api = {
-  get: <T>(path: string) => fetch(path, { headers: headers(false) }).then(parse<T>),
+  get: <T>(path: string, signal?: AbortSignal) => fetch(path, { headers: headers(false), signal }).then(parse<T>),
   post: <T>(path: string, body?: unknown) =>
     fetch(path, { method: 'POST', headers: headers(), body: body ? JSON.stringify(body) : undefined }).then(parse<T>),
   put: <T>(path: string, body?: unknown) =>

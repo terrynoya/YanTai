@@ -254,7 +254,9 @@ func (a *API) purgeFalseNames(workID string) {
 		if names.LooksLikeName(c.Name) {
 			continue
 		}
-		drop = append(drop, c.ID)
+		if !canvasCharacterLinked(a.DB, workID, c.ID) {
+			drop = append(drop, c.ID)
+		}
 	}
 	if len(drop) == 0 {
 		return

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
 import { api, type Character, type Chapter, type Relation, type RelationStage } from '../../api'
 import { useCitationStore } from '../../stores/citation'
 import { useWorkStore } from '../../stores/work'
 import type { Relationship, Scope } from './relations'
 
 const props = defineProps<{
+  visible: boolean
   links: Relationship[]
   people: Character[]
   scope: Scope
@@ -28,6 +29,13 @@ function focus(id: string, relation = '') {
   selected.value = relation
 }
 defineExpose({ focus })
+watchEffect(() => {
+  work.relationView = props.visible ? {
+    relationId: active.value?.id, characterId: person.value || undefined,
+    chapterId: props.scope === 'all' ? undefined : props.chapter?.id,
+  } : undefined
+})
+onUnmounted(() => { work.relationView = undefined })
 watch(
   () => props.people,
   (people) => {
