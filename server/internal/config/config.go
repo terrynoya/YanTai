@@ -14,6 +14,7 @@ type Config struct {
 	DevToken string `yaml:"dev_token"`
 	DB       DB     `yaml:"db"`
 	LLM      LLM    `yaml:"llm"`
+	TTS      TTS    `yaml:"tts"`
 	Path     string `yaml:"-"`
 }
 
@@ -28,6 +29,20 @@ type LLM struct {
 	APIKey      string  `yaml:"api_key"`
 	MaxTokens   int     `yaml:"max_tokens"`
 	Temperature float64 `yaml:"temperature"`
+}
+
+// TTS 朗读：默认走 Microsoft Edge Read Aloud 神经音色（无需 API Key）。
+type TTS struct {
+	Enabled      *bool  `yaml:"enabled"`
+	DefaultVoice string `yaml:"default_voice"`
+	MaxRunes     int    `yaml:"max_runes"`
+}
+
+func (t TTS) EnabledOn() bool {
+	if t.Enabled != nil && !*t.Enabled {
+		return false
+	}
+	return true
 }
 
 func Load() (Config, error) {
@@ -70,6 +85,13 @@ func (c *Config) applyDefaults() {
 	}
 	if c.LLM.MaxTokens <= 0 {
 		c.LLM.MaxTokens = 4096
+	}
+	c.TTS.DefaultVoice = strings.TrimSpace(c.TTS.DefaultVoice)
+	if c.TTS.DefaultVoice == "" {
+		c.TTS.DefaultVoice = "zh-CN-XiaoxiaoNeural"
+	}
+	if c.TTS.MaxRunes <= 0 {
+		c.TTS.MaxRunes = 600
 	}
 }
 

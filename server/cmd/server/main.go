@@ -105,8 +105,10 @@ func main() {
 	v1.POST("/agent/threads", api.CreateThread)
 	v1.POST("/agent/threads/:id/run", api.RunThread)
 	v1.POST("/agent/drafts/:id/accept", api.AcceptDraft)
+	v1.GET("/tts/meta", api.TTSMeta)
+	v1.POST("/tts/speak", api.TTSSpeak)
 
-	log.Printf("NovelEditor %s  config=%s  db=%s  llm=%s/%s enabled=%v",
-		cfg.Listen, cfg.Path, cfg.DB.Path, cfg.LLM.Provider, cfg.LLM.Model, api.LLM.Enabled())
+	log.Printf("NovelEditor %s  config=%s  db=%s  llm=%s/%s enabled=%v  tts=%v",
+		cfg.Listen, cfg.Path, cfg.DB.Path, cfg.LLM.Provider, cfg.LLM.Model, api.LLM.Enabled(), cfg.TTS.EnabledOn())
 	h.Spin()
 }

@@ -14,3 +14,9 @@ llm:
   api_key: ""                   # 在此填写 DeepSeek API Key
   max_tokens: 4096
   temperature: 0.8
+
+# 阅读模式神经朗读（Microsoft Edge Read Aloud，无需 API Key；服务端代理合成）
+tts:
+  enabled: true
+  default_voice: zh-CN-XiaoxiaoNeural   # 晓晓 · 小说常用
+  max_runes: 600                        # 单次合成字数上限

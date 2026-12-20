@@ -60,6 +60,45 @@ export const api = {
   delete: <T>(path: string) => fetch(path, { method: 'DELETE', headers: headers(false) }).then(parse<T>),
 }
 
+export type TtsVoice = { id: string; label: string; hint?: string }
+export type TtsMeta = {
+  enabled: boolean
+  provider: string
+  defaultVoice: string
+  maxRunes: number
+  voices: TtsVoice[]
+}
+
+export async function fetchTtsSpeak(
+  body: { text: string; voice: string; rateSlider: number },
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const res = await fetch('/api/v1/tts/speak', {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    let data: any = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      data = { raw: text }
+    }
+    const err = data?.error
+    const code = (typeof err === 'object' && err?.code) || 'HTTP'
+    const message =
+      (typeof err === 'object' && err?.message) ||
+      (typeof err === 'string' ? err : '') ||
+      `朗读失败 ${res.status}`
+    noteLeaseError(code, message)
+    throw new ApiError(message, code, res.status, data)
+  }
+  return res.blob()
+}
+
 export type Work = {
   id: string
   title: string

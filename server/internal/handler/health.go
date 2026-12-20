@@ -20,5 +20,7 @@ func (a *API) Healthz(ctx context.Context, c *app.RequestContext) {
 		"llm":             a.LLM.Enabled(),
 		"provider":        a.Cfg.LLM.Provider,
 		"model":           a.Cfg.LLM.Model,
+		"tts":             a.Cfg.TTS.EnabledOn(),
+		"ttsProvider":     "edge",
 	})
 }
