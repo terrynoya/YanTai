@@ -201,19 +201,29 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
+function speakableOf(pageText: string) {
+  return splitSentences(pageText)
+    .filter((s) => s.speak)
+    .map((s) => s.text)
+}
+
 async function startAloud() {
-  if (!sentences.value.length) return
+  const start = speakableOf(current.value?.text || '')
+  if (!start.length) return
   await speakSentences(
-    sentences.value.map((s) => s.text),
+    start,
     async () => {
       if (!continuous.value) return null
       if (page.value >= pages.value.length - 1) return null
       page.value += 1
       emitPageCursor()
       await nextTick()
-      return splitSentences(pages.value[page.value]?.text || '')
-        .filter((s) => s.speak)
-        .map((s) => s.text)
+      return speakableOf(pages.value[page.value]?.text || '')
+    },
+    () => {
+      if (!continuous.value) return []
+      if (page.value >= pages.value.length - 1) return []
+      return speakableOf(pages.value[page.value + 1]?.text || '')
     },
   )
 }

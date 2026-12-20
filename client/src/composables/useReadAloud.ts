@@ -2,6 +2,8 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, api, fetchTtsSpeak, type TtsMeta, type TtsVoice } from '../api'
 
 const STORAGE_KEY = 'ne.readAloud'
+/** 正在播的一句之外，再预取后面几句，减轻句间等合成的停顿。 */
+const PREFETCH_AHEAD = 2
 
 type Engine = 'edge' | 'browser'
 
@@ -66,7 +68,8 @@ export function useReadAloud() {
   let gen = 0
   let audio: HTMLAudioElement | null = null
   let audioUrl: string | null = null
-  let abort: AbortController | null = null
+  let sessionAbort: AbortController | null = null
+  let clipCache = new Map<string, Promise<Blob>>()
   let unlockAudio: HTMLAudioElement | null = null
 
   function unlockPlayback() {
@@ -161,8 +164,9 @@ export function useReadAloud() {
     sentenceIndex.value = -1
     speaking.value = false
     paused.value = false
-    abort?.abort()
-    abort = null
+    sessionAbort?.abort()
+    sessionAbort = null
+    clipCache = new Map()
     clearAudio()
     if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel()
   }
@@ -212,21 +216,41 @@ export function useReadAloud() {
     })
   }
 
+  function clipKey(text: string) {
+    return `${edgeVoice.value}\t${rate.value}\t${text}`
+  }
+
+  function prefetchClip(text: string, my: number): Promise<Blob> {
+    const k = clipKey(text)
+    const hit = clipCache.get(k)
+    if (hit) return hit
+    const signal = sessionAbort?.signal
+    const req = fetchTtsSpeak({ text, voice: edgeVoice.value, rateSlider: rate.value }, signal).catch((err: unknown) => {
+      clipCache.delete(k)
+      throw err
+    })
+    if (my === gen) clipCache.set(k, req)
+    return req
+  }
+
+  function warmAhead(queue: string[], index: number, extra: string[], my: number) {
+    const rest = queue.slice(index).concat(extra)
+    const limit = Math.min(rest.length, 1 + PREFETCH_AHEAD)
+    for (let k = 0; k < limit; k++) {
+      void prefetchClip(rest[k], my).catch(() => {})
+    }
+  }
+
   function speakOneEdge(text: string, my: number): Promise<'end' | 'cancel'> {
-    return new Promise((resolve) => {
-      abort?.abort()
-      abort = new AbortController()
-      void fetchTtsSpeak(
-        { text, voice: edgeVoice.value, rateSlider: rate.value },
-        abort.signal,
-      )
-        .then((blob) => {
+    return prefetchClip(text, my)
+      .then((blob) => {
+        if (my !== gen) return 'cancel' as const
+        if (!blob.size) {
+          failAloud('朗读返回空音频，请确认后端已重启并重试')
+          return 'cancel' as const
+        }
+        return new Promise<'end' | 'cancel'>((resolve) => {
           if (my !== gen) {
-            resolve('cancel')
-            return
-          }
-          if (!blob.size) {
-            if (my === gen) failAloud('朗读返回空音频，请确认后端已重启并重试')
             resolve('cancel')
             return
           }
@@ -247,23 +271,30 @@ export function useReadAloud() {
             resolve('cancel')
           })
         })
-        .catch((err: unknown) => {
-          if (my === gen) {
-            const msg = err instanceof ApiError ? err.message : '朗读请求失败'
-            failAloud(msg.includes('语音合成') ? `${msg}（需重启后端）` : msg)
-          }
-          resolve('cancel')
-        })
-    })
+      })
+      .catch((err: unknown) => {
+        if (my !== gen) return 'cancel' as const
+        if (err instanceof DOMException && err.name === 'AbortError') return 'cancel'
+        const msg = err instanceof ApiError ? err.message : '朗读请求失败'
+        failAloud(msg.includes('语音合成') ? `${msg}（需重启后端）` : msg)
+        return 'cancel' as const
+      })
   }
 
-  async function speakSentences(sentences: string[], onQueueEnd: () => Promise<string[] | null> | string[] | null) {
+  async function speakSentences(
+    sentences: string[],
+    onQueueEnd: () => Promise<string[] | null> | string[] | null,
+    peekNext?: () => string[],
+  ) {
     const useEdge = engine.value === 'edge' && edgeAvailable.value
     if (!useEdge && typeof speechSynthesis === 'undefined') return
     stop()
     const my = gen
+    sessionAbort = new AbortController()
+    clipCache = new Map()
     speaking.value = true
     paused.value = false
+    ttsHint.value = ''
     if (!useEdge) {
       await new Promise((r) => window.setTimeout(r, 40))
       if (my !== gen) return
@@ -280,8 +311,11 @@ export function useReadAloud() {
       for (let i = 0; i < queue.length; i++) {
         if (my !== gen) return
         sentenceIndex.value = i
-        const speakOne = useEdge ? speakOneEdge : speakOneBrowser
-        const result = await speakOne(queue[i], my)
+        if (useEdge) {
+          const extra = peekNext?.() ?? []
+          warmAhead(queue, i, extra, my)
+        }
+        const result = await (useEdge ? speakOneEdge(queue[i], my) : speakOneBrowser(queue[i], my))
         if (result !== 'end' || my !== gen) {
           if (my === gen && speaking.value && !ttsHint.value) endAloudSession()
           return
