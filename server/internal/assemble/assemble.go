@@ -216,7 +216,7 @@ func Messages(in Input) []llm.Message {
 		b.WriteString("若给出本章章纲，情节须服务章纲节拍与禁写项；不得无视计划出场名单擅自换主角。\n")
 		b.WriteString("若给出【本章场景链】，须按场序推进情节；每场篇幅大致符合该场目标字数；不得合并打乱场序或跳过关键场。\n")
 		b.WriteString("无场景链时仍可写，但控文较弱——优先服务章纲提纲。\n")
-		b.WriteString(fmt.Sprintf("本次最多约 %d 字。\n", maxChars))
+		b.WriteString(fmt.Sprintf("本章正文目标约 %d 字，请写到接近这个篇幅。场景链各场字数合计应与该目标一致；若旧配额合计明显不同，以本章目标为准。\n", maxChars))
 	}
 	sys := b.String()
 

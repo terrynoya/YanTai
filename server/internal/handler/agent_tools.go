@@ -280,7 +280,7 @@ func (rc *agentRunCtx) toolGetWorkSetup() toolOutcome {
 		return toolOutcome{OK: false, Summary: "作品不存在", Content: "not found"}
 	}
 	rc.Work = w
-	view := workSetupView(w)
+	view := workSetupViewDraft(w, rc.draftLimits())
 	return toolOutcome{OK: true, Summary: "已读取定调", Content: agenttool.MustJSON(view), Data: view}
 }
 
@@ -342,8 +342,8 @@ func (rc *agentRunCtx) toolUpsertWorkSetup(args map[string]any) toolOutcome {
 	}
 	rc.Work = w
 	rc.Assemble.Work = w
-	rc.Assemble.MaxChars = DefaultDraftMaxChars(w)
-	view := workSetupView(w)
+	rc.Assemble.MaxChars = defaultDraftMaxChars(w, rc.draftLimits())
+	view := workSetupViewDraft(w, rc.draftLimits())
 	wpc := WordsPerChapter(w)
 	sum := "已更新定调"
 	if w.Genre != "" {
@@ -371,17 +371,39 @@ func (rc *agentRunCtx) toolDraftBody(args map[string]any) toolOutcome {
 	if instr == "" {
 		instr = rc.Assemble.Instruction
 	}
-	maxChars := intArg(args, "maxChars", rc.Assemble.MaxChars)
-	if maxChars < 400 {
-		maxChars = 800
+	dlim := rc.draftLimits()
+	targetInstr := rc.Assemble.Instruction
+	if requestedDraftWordsMin(targetInstr, dlim.MinChars) == 0 {
+		targetInstr = instr
 	}
-	if maxChars > 8000 {
-		maxChars = 8000
+	target := draftTargetCharsWith(targetInstr, intArg(args, "maxChars", rc.Assemble.MaxChars), rc.Work, dlim)
+	haveText := ""
+	var existing *model.GenerationDraft
+	if !draftStartsOver(instr + "\n" + rc.Assemble.Instruction) {
+		existing = rc.latestChapterPreview(ch.ID)
+		if existing != nil {
+			haveText = existing.Content
+		}
 	}
+	have := countDraftChars(haveText)
+	if have >= target && haveText != "" {
+		_ = writeSSE(rc.Stream, "draft", map[string]any{
+			"draftId": existing.ID, "content": haveText, "chapterId": ch.ID,
+		})
+		return toolOutcome{
+			OK: true, Summary: fmt.Sprintf("草稿已约 %d 字，已达本章目标 %d 字", have, target),
+			Content: truncateRunes(haveText, 400), DraftID: existing.ID, DraftTxt: haveText,
+			Data: map[string]any{"draftId": existing.ID, "chapterId": ch.ID, "chars": have, "target": target, "remaining": 0, "batchChars": dlim.BatchChars, "needsContinue": false},
+		}
+	}
+	thisPass := draftPassChars(have, target, dlim)
 	in := rc.Assemble
 	in.Chapter = &ch
 	in.Instruction = instr
-	in.MaxChars = maxChars
+	if target > dlim.BatchChars {
+		in.Instruction = strings.TrimSpace(instr + "\n" + fmt.Sprintf("【分批】本章目标约 %d 字，单次上限 %d 字。本批只写约 %d 字（已有 %d 字）。不要提前收束全章。", target, dlim.BatchChars, thisPass, have))
+	}
+	in.MaxChars = thisPass
 	in.CheckOnly = false
 	in.FocusSceneID = ""
 	// 同轮可能刚 plan_scenes / upsert_scene，起草前从库刷新场景链；缺配额则按张力分配
@@ -394,24 +416,51 @@ func (rc *agentRunCtx) toolDraftBody(args map[string]any) toolOutcome {
 			nameOf[k] = v
 		}
 	}
-	sceneRows := rc.ensureSceneWordQuota(ch.ID)
+	sceneRows := rc.alignSceneQuota(rc.ensureSceneWordQuota(ch.ID), target)
 	in.Scenes = scenesToAssemble(sceneRows, nameOf)
 	msgs := assemble.Messages(in)
-	_ = writeSSE(rc.Stream, "step", map[string]any{"kind": "draft", "text": "正在起草正文草稿…"})
+	_ = writeSSE(rc.Stream, "step", map[string]any{"kind": "draft", "text": fmt.Sprintf("正在起草正文草稿，本批约 %d 字 · 本章目标 %d 字…", thisPass, target)})
 	leaseID := rc.LeaseID
-	n := 0
-	text, err := rc.API.LLM.Stream(rc.Ctx, msgs, func(delta string) error {
-		n++
-		if n%12 == 0 {
-			if !rc.API.leaseValid(rc.Work.ID, leaseID) {
-				return errLeaseStolen
-			}
-			if rc.API.bindChanged(&ch, rc.Parsed, rc.FP) {
-				return errBindChanged
-			}
-		}
+	onDelta := func(delta string) error {
 		return writeSSE(rc.Stream, "delta", map[string]any{"text": delta})
-	})
+	}
+	n := 0
+	guard := func() error {
+		n++
+		if n%12 != 0 {
+			return nil
+		}
+		if !rc.API.leaseValid(rc.Work.ID, leaseID) {
+			return errLeaseStolen
+		}
+		if rc.API.bindChanged(&ch, rc.Parsed, rc.FP) {
+			return errBindChanged
+		}
+		return nil
+	}
+	var text string
+	var err error
+	if haveText != "" {
+		_ = writeSSE(rc.Stream, "draft", map[string]any{
+			"draftId": existing.ID, "content": haveText, "chapterId": ch.ID,
+		})
+		text, err = rc.continueDraft(msgs, haveText, have+thisPass, func(delta string) error {
+			if e := guard(); e != nil {
+				return e
+			}
+			return onDelta(delta)
+		})
+	} else {
+		text, err = rc.API.LLM.StreamLimit(rc.Ctx, msgs, draftOutputTokens(thisPass, dlim), func(delta string) error {
+			if e := guard(); e != nil {
+				return e
+			}
+			return onDelta(delta)
+		})
+		if err == nil {
+			text, err = rc.continueDraft(msgs, text, thisPass, onDelta)
+		}
+	}
 	if err != nil {
 		return toolOutcome{OK: false, Summary: "起草中止", Content: err.Error()}
 	}
@@ -419,16 +468,34 @@ func (rc *agentRunCtx) toolDraftBody(args map[string]any) toolOutcome {
 		ID: id.New(), ThreadID: rc.ThreadID, WorkID: rc.Work.ID, ChapterID: ch.ID,
 		Content: text, Status: "preview", CreatedAt: time.Now(),
 	}
-	if err := rc.API.DB.Create(&draft).Error; err != nil {
+	if existing != nil {
+		existing.Content = text
+		if err := rc.API.DB.Save(existing).Error; err != nil {
+			return toolOutcome{OK: false, Summary: "保存草稿失败", Content: err.Error()}
+		}
+		draft = *existing
+	} else if err := rc.API.DB.Create(&draft).Error; err != nil {
 		return toolOutcome{OK: false, Summary: "保存草稿失败", Content: err.Error()}
+	}
+	chars := countDraftChars(text)
+	remaining := target - chars
+	if remaining < 0 {
+		remaining = 0
 	}
 	_ = writeSSE(rc.Stream, "draft", map[string]any{
 		"draftId": draft.ID, "content": draft.Content, "chapterId": draft.ChapterID,
 	})
+	data := map[string]any{
+		"draftId": draft.ID, "chapterId": ch.ID, "chars": chars, "target": target,
+		"remaining": remaining, "batchChars": dlim.BatchChars, "needsContinue": remaining > 0,
+	}
+	sum := "正文草稿已生成，待作者写入/覆盖"
+	if remaining > 0 {
+		sum = fmt.Sprintf("本批已写 %d 字，本章目标 %d 字，还差 %d 字。请分批继续：未写完的场用 draft_scene_body，或再次 draft_chapter_body 从本草稿续写。", chars, target, remaining)
+	}
 	return toolOutcome{
-		OK: true, Summary: "正文草稿已生成，待作者写入/覆盖", Content: truncateRunes(text, 400),
-		DraftID: draft.ID, DraftTxt: text,
-		Data: map[string]any{"draftId": draft.ID, "chapterId": ch.ID},
+		OK: true, Summary: sum, Content: truncateRunes(text, 400),
+		DraftID: draft.ID, DraftTxt: text, Data: data,
 	}
 }
 
@@ -803,6 +870,10 @@ func (rc *agentRunCtx) ensureSceneWordQuota(chapterID string) []model.SceneUnit 
 		}
 	}
 	if !need {
+		w := WordsPerChapter(rc.Work)
+		if w > 0 {
+			return rc.alignSceneQuota(rows, w)
+		}
 		return rows
 	}
 	w := WordsPerChapter(rc.Work)
@@ -877,15 +948,16 @@ func (rc *agentRunCtx) toolDraftSceneBody(args map[string]any) toolOutcome {
 			break
 		}
 	}
+	dlim := rc.draftLimits()
 	maxChars := scene.TargetWords
 	if n := intArg(args, "maxChars", 0); n > 0 {
 		maxChars = n
 	}
-	if maxChars < 400 {
-		maxChars = 800
+	if maxChars < dlim.MinChars {
+		maxChars = dlim.MinChars
 	}
-	if maxChars > 8000 {
-		maxChars = 8000
+	if maxChars > dlim.BatchChars {
+		maxChars = dlim.BatchChars
 	}
 	instr := strArg(args, "instruction")
 	if instr == "" {
@@ -905,7 +977,7 @@ func (rc *agentRunCtx) toolDraftSceneBody(args map[string]any) toolOutcome {
 	})
 	leaseID := rc.LeaseID
 	n := 0
-	text, err := rc.API.LLM.Stream(rc.Ctx, msgs, func(delta string) error {
+	text, err := rc.API.LLM.StreamLimit(rc.Ctx, msgs, draftOutputTokens(maxChars, dlim), func(delta string) error {
 		n++
 		if n%12 == 0 {
 			if !rc.API.leaseValid(rc.Work.ID, leaseID) {
@@ -1201,7 +1273,7 @@ func agentSystemPrompt(intent string) string {
 	case "scenes":
 		return base + "\n本轮任务判定：章内场景链。可用 list/plan/fork_scenes/upsert/reorder/enrich/bridge/allocate；多方案用 fork_scenes；禁止起草正文。"
 	case "draft":
-		return base + "\n本轮任务判定：起草正文。整章用 draft_chapter_body；单场用 draft_scene_body。"
+		return base + "\n本轮任务判定：起草正文。整章用 draft_chapter_body；单场用 draft_scene_body。若工具返回 remaining>0，根据已写内容和场景配额继续分批，直到达到目标或作者叫停。"
 	default:
 		return base
 	}

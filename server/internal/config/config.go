@@ -29,6 +29,38 @@ type LLM struct {
 	APIKey      string  `yaml:"api_key"`
 	MaxTokens   int     `yaml:"max_tokens"`
 	Temperature float64 `yaml:"temperature"`
+	Draft       Draft   `yaml:"draft"`
+}
+
+// Draft 正文起草字数与分批。未填时用 WithDefaults。
+type Draft struct {
+	MinChars     int `yaml:"min_chars"`
+	DefaultChars int `yaml:"default_chars"`
+	BatchChars   int `yaml:"batch_chars"`
+	MaxTokens    int `yaml:"max_tokens"`
+}
+
+func (c LLM) DraftLimits() Draft {
+	return c.Draft.WithDefaults(c.MaxTokens)
+}
+
+func (d Draft) WithDefaults(llmMaxTokens int) Draft {
+	if d.MinChars <= 0 {
+		d.MinChars = 400
+	}
+	if d.DefaultChars <= 0 {
+		d.DefaultChars = 1800
+	}
+	if d.MaxTokens <= 0 {
+		d.MaxTokens = 8192
+		if llmMaxTokens > d.MaxTokens {
+			d.MaxTokens = llmMaxTokens
+		}
+	}
+	if d.BatchChars <= 0 {
+		d.BatchChars = 8000
+	}
+	return d
 }
 
 // TTS 朗读：默认走 Microsoft Edge Read Aloud 神经音色（无需 API Key）。

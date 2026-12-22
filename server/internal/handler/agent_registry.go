@@ -175,7 +175,7 @@ func (rc *agentRunCtx) buildRegistry() *agenttool.Registry {
 	})
 	r.Register(agenttool.Def{
 		Name: "draft_chapter_body", Domain: "body", Risk: agenttool.RiskDraft,
-		Description: "按当前引用与指示起草正文草稿（不自动写入章节；作者需确认采纳）。",
+		Description: "按当前引用与指示起草正文草稿（不自动写入章节；作者需确认采纳）。单次不超过配置的 batch_chars；章目标更大时本工具只写一批并返回 remaining，需再次调用以续写。",
 		Parameters:  map[string]any{"chapterId": str, "instruction": str, "maxChars": num},
 
 		Run: func(args map[string]any) agenttool.Result { return outcomeToResult(rc.toolDraftBody(args)) },

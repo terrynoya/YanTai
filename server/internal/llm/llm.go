@@ -138,6 +138,10 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (Ch
 }
 
 func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(string) error) (string, error) {
+	return c.StreamLimit(ctx, messages, c.MaxTokens, onDelta)
+}
+
+func (c *Client) StreamLimit(ctx context.Context, messages []Message, maxTokens int, onDelta func(string) error) (string, error) {
 	if !c.Enabled() {
 		return stubStream(ctx, messages, onDelta)
 	}
@@ -146,8 +150,8 @@ func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(st
 		"stream":   true,
 		"messages": messages,
 	}
-	if c.MaxTokens > 0 {
-		payload["max_tokens"] = c.MaxTokens
+	if maxTokens > 0 {
+		payload["max_tokens"] = maxTokens
 	}
 	if c.Temperature > 0 {
 		payload["temperature"] = c.Temperature

@@ -247,13 +247,8 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 			})
 		}
 	}
-	maxChars := req.MaxChars
-	if maxChars < 400 {
-		maxChars = DefaultDraftMaxChars(work)
-	}
-	if maxChars > 8000 {
-		maxChars = 8000
-	}
+	dlim := a.Cfg.LLM.DraftLimits()
+	maxChars := draftTargetCharsWith(req.Instruction, req.MaxChars, work, dlim)
 	in := assemble.Input{
 		Work:          work,
 		Chapter:       chapterPtr,
@@ -313,8 +308,15 @@ func (a *API) RunThread(ctx context.Context, c *app.RequestContext) {
 	if req.TimelineView != nil {
 		brief += "\n时间线选择 " + agenttool.MustJSON(req.TimelineView)
 	}
+	if hint := draftBatchHint(maxChars, dlim); hint != "" && (intent == "draft" || intent == "scene_draft" || intent == "compound") {
+		brief += "\n" + hint
+	}
+	sys := agentSystemPrompt(intent)
+	if intent == "draft" || intent == "scene_draft" || intent == "compound" {
+		sys += draftBatchRule(dlim)
+	}
 	msgs := []llm.Message{
-		{Role: "system", Content: agentSystemPrompt(intent)},
+		{Role: "system", Content: sys},
 		{Role: "user", Content: "【引用摘要】\n" + brief + "\n【作者指示】（必须优先执行）\n" + instr},
 	}
 	rc.Tools = rc.buildRegistry()

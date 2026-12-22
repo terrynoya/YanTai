@@ -12,6 +12,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"gorm.io/gorm"
 
+	"noveleditor/server/internal/config"
 	"noveleditor/server/internal/httperr"
 	"noveleditor/server/internal/id"
 	"noveleditor/server/internal/model"
@@ -50,17 +51,19 @@ func WordsPerChapter(w model.Work) int {
 	return 0
 }
 
-// DefaultDraftMaxChars Agent 起草默认字数：优先定调派生值，夹在 400–8000；未定调用 1800。
+// DefaultDraftMaxChars Agent 起草默认字数：优先定调派生值；未定调用配置 draft.default_chars。
 func DefaultDraftMaxChars(w model.Work) int {
+	return defaultDraftMaxChars(w, config.Draft{}.WithDefaults(0))
+}
+
+func defaultDraftMaxChars(w model.Work, d config.Draft) int {
+	d = d.WithDefaults(0)
 	n := WordsPerChapter(w)
 	if n <= 0 {
-		return 1800
+		return d.DefaultChars
 	}
-	if n < 400 {
-		return 400
-	}
-	if n > 8000 {
-		return 8000
+	if n < d.MinChars {
+		return d.MinChars
 	}
 	return n
 }
@@ -235,10 +238,15 @@ func applyWorkSetup(w *model.Work, p workSetupPatch) error {
 }
 
 func workSetupView(w model.Work) map[string]any {
+	return workSetupViewDraft(w, config.Draft{}.WithDefaults(0))
+}
+
+func workSetupViewDraft(w model.Work, d config.Draft) map[string]any {
+	d = d.WithDefaults(0)
 	wpc := WordsPerChapter(w)
 	note := ""
 	if wpc <= 0 {
-		note = "未定调时，Agent 起草默认约 1800 字"
+		note = fmt.Sprintf("未定调时，Agent 起草默认约 %d 字", d.DefaultChars)
 	}
 	return map[string]any{
 		"title":                   w.Title,
@@ -253,7 +261,8 @@ func workSetupView(w model.Work) map[string]any {
 		"wordsPerChapter":         wpc,
 		"styleGuide":              w.StyleGuide,
 		"themeOneLiner":           w.ThemeOneLiner,
-		"draftMaxCharsDefault":    DefaultDraftMaxChars(w),
+		"draftMaxCharsDefault":    defaultDraftMaxChars(w, d),
+		"draftBatchChars":         d.BatchChars,
 		"note":                    note,
 	}
 }

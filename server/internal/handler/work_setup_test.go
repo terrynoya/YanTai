@@ -36,7 +36,7 @@ func TestDefaultDraftMaxChars(t *testing.T) {
 		t.Fatalf("got %d", n)
 	}
 	n = DefaultDraftMaxChars(model.Work{WordsPerChapterLocked: true, WordsPerChapterOverride: 12000})
-	if n != 8000 {
-		t.Fatalf("clamp 8000 got %d", n)
+	if n != 12000 {
+		t.Fatalf("locked 12000 got %d", n)
 	}
 }
