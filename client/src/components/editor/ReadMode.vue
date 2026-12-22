@@ -46,8 +46,6 @@ const emit = defineEmits<{
 }>()
 
 const viewport = ref<HTMLDivElement | null>(null)
-const paperEl = ref<HTMLElement | null>(null)
-const pageTextEl = ref<HTMLElement | null>(null)
 const stage = ref<HTMLDivElement | null>(null)
 let measurer: ReturnType<typeof createPageMeasurer> | null = null
 const scale = ref(1)
@@ -361,8 +359,8 @@ watch([fontSize, lineHeight], () => {
       <p v-if="!body.trim()" class="hint read-empty">本章还没有正文。</p>
       <div v-else class="read-frame" :style="frameStyle">
         <div class="read-device" :style="deviceStyle">
-          <article ref="paperEl" class="read-paper" :style="pageStyle">
-            <p ref="pageTextEl" class="read-page-text">
+          <article class="read-paper" :style="pageStyle">
+            <p class="read-page-text">
               <span
                 v-for="(s, i) in sentences"
                 :key="i"

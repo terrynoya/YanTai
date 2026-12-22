@@ -7,6 +7,7 @@ import RelationCanvas from '../components/canvas/RelationCanvas.vue'
 import { bodyOffset, editorOffset } from '../components/timeline/chapterNodes'
 import BodyRail, { type RailNode } from '../components/editor/BodyRail.vue'
 import ChapterBody from '../components/editor/ChapterBody.vue'
+import BodyStats from '../components/editor/BodyStats.vue'
 import ReadMode from '../components/editor/ReadMode.vue'
 import CharacterDesk from '../components/cast/CharacterDesk.vue'
 import WorkSetup from '../components/setup/WorkSetup.vue'
@@ -947,6 +948,12 @@ async function loadOverview() {
             @jump="jumpRail" @timeline="expandTimeline"
           />
         </div>
+        <BodyStats
+          v-if="work.chapter"
+          :chapter-body="work.chapter.body"
+          :book-bodies="work.bundle.chapters.map((c) => c.body)"
+          :chapter-title="work.chapter.title"
+        />
       </section>
       </div>
     </main>

@@ -167,6 +167,13 @@ func (r *Registry) Exec(name string, argsJSON string) Result {
 	return d.Run(args)
 }
 
+func (r *Registry) IsRead(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	d, ok := r.defs[name]
+	return ok && d.Risk == RiskRead
+}
+
 func (r *Registry) Has(name string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

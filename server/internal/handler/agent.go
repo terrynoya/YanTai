@@ -326,8 +326,13 @@ func (a *API) runToolLoop(ctx context.Context, rc *agentRunCtx, msgs []llm.Messa
 	tools := rc.Tools.ForIntent(intent)
 	_ = writeSSE(s, "step", map[string]any{"kind": "intent", "text": "任务意图：" + intentLabel(intent)})
 	mutated := false
-	const maxRounds = 8
-	for round := 0; round < maxRounds; round++ {
+	seenReads := map[string]string{}
+	duplicateReads := 0
+	forceAnswer := false
+	for round := 0; ; round++ {
+		if err := ctx.Err(); err != nil {
+			return
+		}
 		if !a.leaseValid(work.ID, leaseID) {
 			_ = writeSSE(s, "error", map[string]any{"message": "作品已在别处打开"})
 			return
@@ -337,12 +342,17 @@ func (a *API) runToolLoop(ctx context.Context, rc *agentRunCtx, msgs []llm.Messa
 			_ = writeSSE(s, "error", map[string]any{"code": httperr.BindChanged, "message": httperr.Message(httperr.BindChanged)})
 			return
 		}
-		res, err := a.LLM.Chat(ctx, msgs, tools)
+		callTools := tools
+		if forceAnswer {
+			callTools = nil
+			msgs = append(msgs, llm.Message{Role: "user", Content: "相同的查询已经重复返回。请根据已有工具结果直接回答作者，不要再调用工具。"})
+		}
+		res, err := a.LLM.Chat(ctx, msgs, callTools)
 		if err != nil {
 			_ = writeSSE(s, "error", map[string]any{"message": err.Error()})
 			return
 		}
-		if len(res.ToolCalls) == 0 {
+		if len(res.ToolCalls) == 0 || forceAnswer {
 
 			if intent == "canvas_revision" || intent == "canvas_revision_read" {
 				if rc.Proposals > 0 {
@@ -398,11 +408,34 @@ func (a *API) runToolLoop(ctx context.Context, rc *agentRunCtx, msgs []llm.Messa
 				"name": name, "args": call.Function.Arguments, "status": "call",
 				"summary": "调用 " + name,
 			})
-			out := rc.execTool(name, call.Function.Arguments)
+			key := name + "\n" + canonicalToolArgs(call.Function.Arguments)
+			readOnly := rc.toolIsRead(name)
+			var out toolOutcome
+			if prev, ok := seenReads[key]; ok && readOnly {
+				duplicateReads++
+				out = toolOutcome{
+					OK:      true,
+					Summary: name + "：与此前相同的查询，已返回上次结果",
+					Content: prev + "\n\n这次调用与此前完全相同。请使用已有结果继续完成作者指示；资料已经足够时直接给出答复，不要再次查询同一内容。",
+				}
+				if duplicateReads >= 3 {
+					forceAnswer = true
+				}
+			} else {
+				out = rc.execTool(name, call.Function.Arguments)
+				if readOnly && out.OK {
+					content := out.Content
+					if content == "" {
+						content = out.Summary
+					}
+					seenReads[key] = content
+				}
+			}
 			if out.Mutated {
 				mutated = true
 				// Agent 自身写库不算「外部改绑」；刷新指纹后继续多轮。
 				rc.FP = a.bindFingerprint(rc.Chapter, rc.Parsed)
+				seenReads = map[string]string{}
 			}
 			status := "ok"
 			if !out.OK {
@@ -420,8 +453,29 @@ func (a *API) runToolLoop(ctx context.Context, rc *agentRunCtx, msgs []llm.Messa
 			})
 		}
 	}
-	_ = writeSSE(s, "step", map[string]any{"kind": "warn", "text": "达到工具轮次上限，已停止。"})
-	_ = writeSSE(s, "done", map[string]any{"ok": true, "mutated": mutated})
+}
+
+func canonicalToolArgs(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "{}"
+	}
+	var v any
+	if json.Unmarshal([]byte(raw), &v) != nil {
+		return raw
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
+func (rc *agentRunCtx) toolIsRead(name string) bool {
+	if rc.Tools == nil {
+		return false
+	}
+	return rc.Tools.IsRead(name)
 }
 
 func intentLabel(intent string) string {
