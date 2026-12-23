@@ -461,23 +461,18 @@ func (rc *agentRunCtx) toolDraftBody(args map[string]any) toolOutcome {
 			text, err = rc.continueDraft(msgs, text, thisPass, onDelta)
 		}
 	}
-	if err != nil {
+	stopped := err != nil && strings.TrimSpace(text) != ""
+	if err != nil && !stopped {
 		return toolOutcome{OK: false, Summary: "起草中止", Content: err.Error()}
 	}
-	draft := model.GenerationDraft{
-		ID: id.New(), ThreadID: rc.ThreadID, WorkID: rc.Work.ID, ChapterID: ch.ID,
-		Content: text, Status: "preview", CreatedAt: time.Now(),
-	}
-	if existing != nil {
-		existing.Content = text
-		if err := rc.API.DB.Save(existing).Error; err != nil {
-			return toolOutcome{OK: false, Summary: "保存草稿失败", Content: err.Error()}
+	draft, saveErr := rc.persistChapterDraft(ch, existing, "", text)
+	if saveErr != nil {
+		if err != nil {
+			return toolOutcome{OK: false, Summary: "起草中止", Content: err.Error()}
 		}
-		draft = *existing
-	} else if err := rc.API.DB.Create(&draft).Error; err != nil {
-		return toolOutcome{OK: false, Summary: "保存草稿失败", Content: err.Error()}
+		return toolOutcome{OK: false, Summary: "保存草稿失败", Content: saveErr.Error()}
 	}
-	chars := countDraftChars(text)
+	chars := countDraftChars(draft.Content)
 	remaining := target - chars
 	if remaining < 0 {
 		remaining = 0
@@ -490,12 +485,14 @@ func (rc *agentRunCtx) toolDraftBody(args map[string]any) toolOutcome {
 		"remaining": remaining, "batchChars": dlim.BatchChars, "needsContinue": remaining > 0,
 	}
 	sum := "正文草稿已生成，待作者写入/覆盖"
-	if remaining > 0 {
+	if stopped {
+		sum = fmt.Sprintf("已停止，保留已生成约 %d 字。可写入/覆盖本章。", chars)
+	} else if remaining > 0 {
 		sum = fmt.Sprintf("本批已写 %d 字，本章目标 %d 字，还差 %d 字。请分批继续：未写完的场用 draft_scene_body，或再次 draft_chapter_body 从本草稿续写。", chars, target, remaining)
 	}
 	return toolOutcome{
-		OK: true, Summary: sum, Content: truncateRunes(text, 400),
-		DraftID: draft.ID, DraftTxt: text, Data: data,
+		OK: true, Summary: sum, Content: truncateRunes(draft.Content, 400),
+		DraftID: draft.ID, DraftTxt: draft.Content, Data: data,
 	}
 }
 
@@ -989,22 +986,27 @@ func (rc *agentRunCtx) toolDraftSceneBody(args map[string]any) toolOutcome {
 		}
 		return writeSSE(rc.Stream, "delta", map[string]any{"text": delta})
 	})
-	if err != nil {
+	stopped := err != nil && strings.TrimSpace(text) != ""
+	if err != nil && !stopped {
 		return toolOutcome{OK: false, Summary: "场景起草中止", Content: err.Error()}
 	}
-	draft := model.GenerationDraft{
-		ID: id.New(), ThreadID: rc.ThreadID, WorkID: rc.Work.ID, ChapterID: ch.ID,
-		SceneID: sceneID, Content: text, Status: "preview", CreatedAt: time.Now(),
-	}
-	if err := rc.API.DB.Create(&draft).Error; err != nil {
-		return toolOutcome{OK: false, Summary: "保存草稿失败", Content: err.Error()}
+	draft, saveErr := rc.persistChapterDraft(*ch, nil, sceneID, text)
+	if saveErr != nil {
+		if err != nil {
+			return toolOutcome{OK: false, Summary: "场景起草中止", Content: err.Error()}
+		}
+		return toolOutcome{OK: false, Summary: "保存草稿失败", Content: saveErr.Error()}
 	}
 	_ = writeSSE(rc.Stream, "draft", map[string]any{
 		"draftId": draft.ID, "content": draft.Content, "chapterId": draft.ChapterID, "sceneId": sceneID,
 	})
+	sum := fmt.Sprintf("场景「%s」草稿已生成，待采纳写入该场区间", scene.Title)
+	if stopped {
+		sum = fmt.Sprintf("已停止，保留场景「%s」已生成草稿", scene.Title)
+	}
 	return toolOutcome{
-		OK: true, Summary: fmt.Sprintf("场景「%s」草稿已生成，待采纳写入该场区间", scene.Title),
-		Content: truncateRunes(text, 400), DraftID: draft.ID, DraftTxt: text,
+		OK: true, Summary: sum,
+		Content: truncateRunes(draft.Content, 400), DraftID: draft.ID, DraftTxt: draft.Content,
 		Data: map[string]any{"draftId": draft.ID, "chapterId": ch.ID, "sceneId": sceneID},
 	}
 }

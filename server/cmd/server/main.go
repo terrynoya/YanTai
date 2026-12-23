@@ -104,6 +104,7 @@ func main() {
 	v1.GET("/chapters/:id/rail", api.GetChapterRail)
 	v1.POST("/agent/threads", api.CreateThread)
 	v1.POST("/agent/threads/:id/run", api.RunThread)
+	v1.POST("/agent/drafts", api.UpsertDraft)
 	v1.POST("/agent/drafts/:id/accept", api.AcceptDraft)
 	v1.GET("/tts/meta", api.TTSMeta)
 	v1.POST("/tts/speak", api.TTSSpeak)

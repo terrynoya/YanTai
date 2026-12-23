@@ -649,9 +649,13 @@ func (a *API) AcceptDraft(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var req struct {
-		Mode string `json:"mode"`
+		Mode    string `json:"mode"`
+		Content string `json:"content"`
 	}
 	_ = c.BindAndValidate(&req)
+	if strings.TrimSpace(req.Content) != "" {
+		draft.Content = preferLongerDraft(draft.Content, req.Content)
+	}
 	now := time.Now()
 	scenes := a.listSceneUnits(ch.WorkID, ch.ID)
 	if draft.SceneID != "" {
@@ -697,6 +701,71 @@ func (a *API) AcceptDraft(ctx context.Context, c *app.RequestContext) {
 	_ = a.DB.Save(&draft).Error
 	a.harvestFromChapter(ch, "generate")
 	c.JSON(consts.StatusOK, map[string]any{"chapter": ch, "draft": draft, "scenesFingerprint": ch.ScenesFingerprint})
+}
+
+// UpsertDraft 把 Agent 面板里已显示的草稿写回库。强制停止后流式预览往往比库里的草稿更长。
+func (a *API) UpsertDraft(ctx context.Context, c *app.RequestContext) {
+	var req struct {
+		ID        string `json:"id"`
+		ThreadID  string `json:"threadId"`
+		WorkID    string `json:"workId"`
+		ChapterID string `json:"chapterId"`
+		SceneID   string `json:"sceneId"`
+		Content   string `json:"content"`
+	}
+	if err := c.BindAndValidate(&req); err != nil || strings.TrimSpace(req.Content) == "" {
+		httperr.BadRequest(c, "需要 content")
+		return
+	}
+	if req.WorkID == "" {
+		httperr.BadRequest(c, "需要 workId")
+		return
+	}
+	if !a.leaseValid(req.WorkID, string(c.GetHeader("X-Lease-Id"))) {
+		httperr.Code(c, consts.StatusConflict, httperr.LeaseExpired)
+		return
+	}
+	if req.ChapterID != "" {
+		var ch model.Chapter
+		if a.DB.First(&ch, "id = ? AND work_id = ?", req.ChapterID, req.WorkID).Error != nil {
+			httperr.NotFound(c, "章节不存在")
+			return
+		}
+	}
+	now := time.Now()
+	var draft model.GenerationDraft
+	if req.ID != "" {
+		if a.DB.First(&draft, "id = ? AND work_id = ?", req.ID, req.WorkID).Error != nil {
+			httperr.NotFound(c, "预览不存在")
+			return
+		}
+		if draft.Status != "preview" {
+			httperr.BadRequest(c, "该草稿已不能改")
+			return
+		}
+		draft.Content = preferLongerDraft(draft.Content, req.Content)
+		if req.ChapterID != "" {
+			draft.ChapterID = req.ChapterID
+		}
+		if req.SceneID != "" {
+			draft.SceneID = req.SceneID
+		}
+		if err := a.DB.Save(&draft).Error; err != nil {
+			httperr.Internal(c, "保存草稿失败")
+			return
+		}
+		c.JSON(consts.StatusOK, draft)
+		return
+	}
+	draft = model.GenerationDraft{
+		ID: id.New(), ThreadID: req.ThreadID, WorkID: req.WorkID, ChapterID: req.ChapterID,
+		SceneID: req.SceneID, Content: req.Content, Status: "preview", CreatedAt: now,
+	}
+	if err := a.DB.Create(&draft).Error; err != nil {
+		httperr.Internal(c, "保存草稿失败")
+		return
+	}
+	c.JSON(consts.StatusCreated, draft)
 }
 
 func writeSSE(s *sse.Stream, event string, v any) error {

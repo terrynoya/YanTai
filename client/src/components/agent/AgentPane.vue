@@ -236,6 +236,7 @@ async function run() {
     }
   } catch (e: any) {
     if (e?.name !== 'AbortError') output.error = e.message || String(e)
+    else if (!canvas) await persistPreview()
   } finally {
     agent.running = false
   }
@@ -245,11 +246,32 @@ function stop() {
   abort.value?.abort()
 }
 
+async function persistPreview() {
+  const content = agent.preview
+  if (!content.trim() || !work.bundle || !work.chapter) return
+  try {
+    const row = await api.post<{ id: string; sceneId?: string }>('/api/v1/agent/drafts', {
+      id: agent.draftId || undefined,
+      threadId: agent.threadId,
+      workId: work.bundle.id,
+      chapterId: work.chapter.id,
+      sceneId: agent.draftSceneId || undefined,
+      content,
+    })
+    agent.draftId = row.id
+    if (row.sceneId) agent.draftSceneId = row.sceneId
+  } catch {
+    /* 采纳时仍会带上预览正文 */
+  }
+}
+
 async function accept(mode: 'append' | 'replace') {
+  await persistPreview()
   if (!agent.draftId) return
   // 场景草稿：服务端按 sceneId 拼入 bodyRange，mode 忽略
   const res = await api.post<{ chapter: Chapter }>(`/api/v1/agent/drafts/${agent.draftId}/accept`, {
     mode: agent.draftSceneId ? 'replace' : mode,
+    content: agent.preview,
   })
   work.replaceChapter(res.chapter)
   work.midView = 'write'
@@ -273,7 +295,7 @@ function onKeydown(e: KeyboardEvent) {
       <span class="pane-h" style="padding: 0">AGENT</span>
       <span class="hint" v-if="agent.running">执行中…</span>
       <span style="flex: 1" />
-      <template v-if="agent.draftId && !inCanvas">
+      <template v-if="(agent.draftId || agent.preview) && !inCanvas">
         <template v-if="agent.draftSceneId">
           <button type="button" :disabled="locked" @click="accept('replace')">写入本场</button>
         </template>
@@ -306,7 +328,7 @@ function onKeydown(e: KeyboardEvent) {
         <button :disabled="agent.running || committing" @click="confirmTimeline">确认保存 {{ pending.length }} 项</button>
         <button class="ghost" :disabled="agent.running || committing" @click="pending = []; agent.preview = '候选已放弃，时间线未改动。'">全部放弃</button>
       </section>
-      <p v-if="agent.draftId && !locked && !inCanvas" class="hint">
+      <p v-if="(agent.draftId || agent.preview) && !locked && !inCanvas" class="hint">
         {{ agent.draftSceneId ? '有单场正文草稿，点「写入本场」拼入该场景区间。' : '有正文草稿待采纳，可用上方「写入/覆盖本章」。' }}
       </p>
       <p v-if="locked && !inCanvas" class="hint">本章已确认。可继续执行其他操作；写入正文须先「重开修改」。</p>

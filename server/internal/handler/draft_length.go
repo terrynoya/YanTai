@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"noveleditor/server/internal/config"
+	"noveleditor/server/internal/id"
 	"noveleditor/server/internal/llm"
 	"noveleditor/server/internal/model"
 )
@@ -204,6 +205,40 @@ func (rc *agentRunCtx) alignSceneQuota(rows []model.SceneUnit, target int) []mod
 			Updates(map[string]any{"target_words": words[i], "updated_at": now}).Error
 	}
 	return rows
+}
+
+func preferLongerDraft(old, neu string) string {
+	if countDraftChars(neu) >= countDraftChars(old) {
+		return neu
+	}
+	if old != "" && (strings.HasPrefix(old, neu) || strings.HasPrefix(old, strings.TrimSpace(neu))) {
+		return old
+	}
+	return neu
+}
+
+func (rc *agentRunCtx) persistChapterDraft(ch model.Chapter, existing *model.GenerationDraft, sceneID, text string) (model.GenerationDraft, error) {
+	if strings.TrimSpace(text) == "" {
+		return model.GenerationDraft{}, fmt.Errorf("empty draft")
+	}
+	if existing != nil {
+		existing.Content = preferLongerDraft(existing.Content, text)
+		if sceneID != "" {
+			existing.SceneID = sceneID
+		}
+		if err := rc.API.DB.Save(existing).Error; err != nil {
+			return *existing, err
+		}
+		return *existing, nil
+	}
+	draft := model.GenerationDraft{
+		ID: id.New(), ThreadID: rc.ThreadID, WorkID: rc.Work.ID, ChapterID: ch.ID,
+		SceneID: sceneID, Content: text, Status: "preview", CreatedAt: time.Now(),
+	}
+	if err := rc.API.DB.Create(&draft).Error; err != nil {
+		return draft, err
+	}
+	return draft, nil
 }
 
 func countDraftChars(text string) int {
