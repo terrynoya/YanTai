@@ -34,20 +34,6 @@ type SceneUnit = {
   id: string
   chapterId: string
   ord: number
-  title: string
-  summary: string
-  beat: string
-  tension: number
-  tags: string[]
-  castIds: string[]
-  placeNames: string[]
-  castNames?: string[]
-  targetWords: number
-  status: string
-  bodyStart?: number
-  bodyEnd?: number
-  _expanded?: boolean
-  _dirty?: boolean
 }
 
 const work = useWorkStore()
@@ -74,18 +60,6 @@ const creating = ref(false)
 
 function scenesOf(chapterId: string) {
   return scenesByChapter.value[chapterId] || []
-}
-
-function sceneHasFocusCast(s: SceneUnit) {
-  return !!(work.focusCastId && (s.castIds || []).includes(work.focusCastId))
-}
-
-function sceneAtCursor(s: SceneUnit) {
-  if (s.chapterId !== work.chapterId) return false
-  const off = work.cursorRune
-  const a = s.bodyStart || 0
-  const b = s.bodyEnd || 0
-  return off != null && b > a && off >= a && off < b
 }
 
 async function load() {
@@ -120,30 +94,9 @@ async function load() {
       staleByChapter?: Record<string, boolean>
     }>(`/api/v1/works/${work.bundle.id}/scenes`)
     staleByChapter.value = sceneRes.staleByChapter || {}
-    const prevExpand: Record<string, boolean> = {}
-    for (const list of Object.values(scenesByChapter.value)) {
-      for (const s of list) {
-        if (s._expanded) prevExpand[s.id] = true
-      }
-    }
     const grouped: Record<string, SceneUnit[]> = {}
     for (const s of sceneRes.items || []) {
-      const row: SceneUnit = {
-        ...s,
-        title: s.title || '',
-        summary: s.summary || '',
-        beat: s.beat || '',
-        tension: s.tension || 0,
-        tags: s.tags || [],
-        castIds: s.castIds || [],
-        placeNames: s.placeNames || [],
-        targetWords: s.targetWords || 0,
-        status: s.status || 'draft',
-        bodyStart: s.bodyStart || 0,
-        bodyEnd: s.bodyEnd || 0,
-        _expanded: !!prevExpand[s.id],
-        _dirty: false,
-      }
+      const row: SceneUnit = { id: s.id, chapterId: s.chapterId, ord: s.ord }
       if (!grouped[s.chapterId]) grouped[s.chapterId] = []
       grouped[s.chapterId].push(row)
     }
@@ -400,12 +353,6 @@ function openCastDesk() {
   work.midView = 'cast'
 }
 
-function clipScene(s: string, n = 56) {
-  const t = (s || '').trim()
-  if (!t) return '（无摘要）'
-  return t.length > n ? t.slice(0, n) + '…' : t
-}
-
 function openStoryboard(o: Outline) {
   if (o.chapterId) work.chapterId = o.chapterId
   work.midView = 'storyboard'
@@ -521,7 +468,7 @@ watch(
   <div class="structure">
     <p v-if="err" class="err">{{ err }}</p>
     <p class="hint" style="padding: 8px 12px">
-      章纲管本章总览（钩子 / 提纲 / 计划出场）。场景只作索引；编辑、排序、起草本场、平行推演在
+      章纲管本章总览（钩子 / 提纲 / 计划出场）。场景编辑、排序、起草本场、平行推演在
       <a href="#" @click.prevent="work.midView = 'storyboard'">故事板</a>。
       <a href="#" @click.prevent="openCastDesk">打开角色台</a>
     </p>
@@ -676,9 +623,9 @@ watch(
           <button type="button" class="ghost" @click="ackStale(o)">忽略</button>
         </div>
         <div class="scene-chain-head">
-          <strong>场景索引</strong>
+          <strong>场景</strong>
           <small v-if="scenesOf(o.chapterId).length">
-            {{ scenesOf(o.chapterId).length }} 场 · 点行进故事板
+            {{ scenesOf(o.chapterId).length }} 场
           </small>
           <small v-else class="warn-hint">尚未拆场，起草控文偏弱</small>
           <span style="flex: 1" />
@@ -699,27 +646,6 @@ watch(
             Agent 拆场
           </button>
         </div>
-        <button
-          v-for="(s, si) in scenesOf(o.chapterId)"
-          :key="s.id"
-          type="button"
-          class="scene-index"
-          :class="{
-            locked: s.status === 'locked',
-            thin: (s.summary || '').trim().length > 0 && (s.summary || '').trim().length < 40,
-            lit: sceneHasFocusCast(s),
-            'cursor-lit': sceneAtCursor(s),
-            dim: !!work.focusCastId && !sceneHasFocusCast(s) && !sceneAtCursor(s),
-          }"
-          @click="openStoryboard(o)"
-        >
-          <span class="beat-idx">{{ si + 1 }}</span>
-          <span class="scene-index-main">
-            <strong>{{ s.title || '未命名' }}</strong>
-            <small>{{ clipScene(s.summary) }}</small>
-          </span>
-          <span v-if="s.targetWords" class="hint">{{ s.targetWords }}字</span>
-        </button>
       </div>
     </div>
     <p v-if="!items.length" class="hint" style="padding: 12px">还没有章节。先在左栏新建或导入一章。</p>

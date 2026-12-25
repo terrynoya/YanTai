@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, type Character, type Chapter, type ChapterVersion, type DiffSpan, type ImportJob, type Page } from '../api'
+import { api, type Character, type Chapter, type ImportJob, type Page } from '../api'
 import AgentPane from '../components/agent/AgentPane.vue'
 import RelationCanvas from '../components/canvas/RelationCanvas.vue'
 import { bodyOffset, editorOffset } from '../components/timeline/chapterNodes'
 import BodyRail, { type RailNode } from '../components/editor/BodyRail.vue'
 import ChapterBody from '../components/editor/ChapterBody.vue'
 import BodyStats from '../components/editor/BodyStats.vue'
+import VersionHistory from '../components/editor/VersionHistory.vue'
 import ReadMode from '../components/editor/ReadMode.vue'
 import CharacterDesk from '../components/cast/CharacterDesk.vue'
 import WorkSetup from '../components/setup/WorkSetup.vue'
@@ -46,9 +47,6 @@ const importing = ref(false)
 const importMsg = ref('')
 const impact = ref('')
 const showDiff = ref(false)
-const spans = ref<DiffSpan[]>([])
-const versions = ref<ChapterVersion[]>([])
-const restoreId = ref('')
 const searchQ = ref('')
 const searchHits = ref<
   { kind: string; id: string; label: string; snippet: string; chapterId?: string; offset?: number; idx?: number }[]
@@ -159,7 +157,6 @@ onMounted(async () => {
     await acquireLease(workId(), true)
     startLeaseHeartbeat(workId())
     await work.load(workId())
-    await loadVersions()
     await loadSnapshots()
     await loadOverview()
     await loadRail()
@@ -177,7 +174,6 @@ onMounted(async () => {
 onUnmounted(stopLeaseHeartbeat)
 
 watch(() => work.chapterId, () => {
-  void loadVersions()
   void loadRail()
 })
 
@@ -513,7 +509,6 @@ async function confirmChapter() {
   if (res.impact.laterConfirmed) bits.push(`后续已确认 ${res.impact.laterConfirmed} 章。`)
   impact.value = bits.join(' ')
   await work.load(workId())
-  await loadVersions()
   await loadOverview()
   work.midView = 'timeline'
 }
@@ -543,29 +538,15 @@ async function reopenChapter() {
   impact.value = bits.join(' ')
 }
 
-async function toggleDiff() {
+function toggleDiff() {
   if (!work.chapter) return
   showDiff.value = !showDiff.value
-  if (showDiff.value) {
-    work.readMode = false
-    const res = await api.get<{ spans: DiffSpan[] }>(`/api/v1/chapters/${work.chapter.id}/diff`)
-    spans.value = res.spans || []
-  }
+  if (showDiff.value) work.readMode = false
 }
 
-async function loadVersions() {
-  if (!work.chapter) return
-  const res = await api.get<{ items: ChapterVersion[] }>(`/api/v1/chapters/${work.chapter.id}/versions`)
-  versions.value = res.items || []
-  restoreId.value = versions.value[0]?.id || ''
-}
-
-async function restoreVersion() {
-  if (!work.chapter || !restoreId.value) return
-  const ch = await api.post<Chapter>(`/api/v1/chapters/${work.chapter.id}/restore`, { versionId: restoreId.value })
+async function onVersionRestored(ch: Chapter) {
   work.replaceChapter(ch)
   impact.value = '已回滚到所选版本。确认稿须先重开修改。'
-  await loadVersions()
   await loadRail()
 }
 
@@ -634,7 +615,6 @@ async function restoreSnapshot(id: string) {
   if (!work.bundle) return
   const res = await api.post<{ restored: number; skipped: number; note: string }>(`/api/v1/snapshots/${id}/restore`)
   await work.load(workId())
-  await loadVersions()
   await loadOverview()
   impact.value = `恢复保存点：改写 ${res.restored} 章，跳过 ${res.skipped} 章。${res.note || ''}`
 }
@@ -871,11 +851,9 @@ async function loadOverview() {
           </button>
           <button v-if="!locked" class="ghost" type="button" @click="confirmChapter">本章确认</button>
           <button v-else class="ghost" type="button" @click="reopenChapter">重开修改</button>
-          <button class="ghost" type="button" @click="toggleDiff">{{ showDiff ? '关对比' : '版本对比' }}</button>
-          <select v-if="versions.length && !locked" v-model="restoreId" style="max-width: 200px">
-            <option v-for="v in versions" :key="v.id" :value="v.id">{{ v.source }} · {{ (v.createdAt || '').slice(0, 16) }}</option>
-          </select>
-          <button v-if="versions.length && !locked" class="ghost" type="button" @click="restoreVersion">回滚此版本</button>
+          <button class="ghost" type="button" :class="{ active: showDiff }" @click="toggleDiff">
+            {{ showDiff ? '关版本' : '版本' }}
+          </button>
         </template>
       </div>
       <div class="mid-body">
@@ -905,10 +883,14 @@ async function loadOverview() {
       />
       <section v-show="work.midView === 'write'" class="editor">
         <p v-if="impact" class="hint" style="padding: 0 18px">{{ impact }}</p>
-        <div v-if="showDiff" class="diff">
-          <div v-for="(s, i) in spans" :key="i" :class="'diff-' + s.kind">{{ s.text || ' ' }}</div>
-          <p v-if="!spans.length" class="hint">还没有可对比的确认版本。</p>
-        </div>
+        <VersionHistory
+          v-if="showDiff && work.chapter"
+          :key="'ver-' + work.chapter.id"
+          :chapter-id="work.chapter.id"
+          :current-body="work.chapter.body"
+          :locked="locked"
+          @restored="onVersionRestored"
+        />
         <ReadMode
           v-else-if="work.chapter && work.readMode"
           :key="'read-' + work.chapter.id"

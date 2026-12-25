@@ -100,6 +100,8 @@ func main() {
 	v1.POST("/chapters/:id/confirm", api.ConfirmChapter)
 	v1.POST("/chapters/:id/reopen", api.ReopenChapter)
 	v1.GET("/chapters/:id/versions", api.ListVersions)
+	v1.POST("/chapters/:id/versions", api.CreateVersion)
+	v1.GET("/chapters/:id/versions/:versionId", api.GetVersion)
 	v1.GET("/chapters/:id/diff", api.DiffChapter)
 	v1.GET("/chapters/:id/rail", api.GetChapterRail)
 	v1.POST("/agent/threads", api.CreateThread)

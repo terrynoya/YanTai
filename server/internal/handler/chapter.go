@@ -108,12 +108,46 @@ func (a *API) ReopenChapter(ctx context.Context, c *app.RequestContext) {
 
 func (a *API) ListVersions(ctx context.Context, c *app.RequestContext) {
 	var list []model.ChapterVersion
-	if err := a.DB.Select("id", "chapter_id", "work_id", "title", "source", "created_at").
+	if err := a.DB.Select("id", "chapter_id", "work_id", "title", "source", "created_at", "body").
 		Where("chapter_id = ?", c.Param("id")).Order("created_at desc").Find(&list).Error; err != nil {
 		httperr.Internal(c, "读取版本失败")
 		return
 	}
-	c.JSON(consts.StatusOK, map[string]any{"items": list})
+	items := make([]map[string]any, 0, len(list))
+	for _, v := range list {
+		items = append(items, map[string]any{
+			"id": v.ID, "chapterId": v.ChapterID, "workId": v.WorkID, "title": v.Title,
+			"source": v.Source, "createdAt": v.CreatedAt, "chars": countDraftChars(v.Body),
+		})
+	}
+	c.JSON(consts.StatusOK, map[string]any{"items": items})
+}
+
+func (a *API) GetVersion(ctx context.Context, c *app.RequestContext) {
+	var v model.ChapterVersion
+	if err := a.DB.First(&v, "id = ? AND chapter_id = ?", c.Param("versionId"), c.Param("id")).Error; err != nil {
+		httperr.NotFound(c, "版本不存在")
+		return
+	}
+	c.JSON(consts.StatusOK, v)
+}
+
+func (a *API) CreateVersion(ctx context.Context, c *app.RequestContext) {
+	var ch model.Chapter
+	if err := a.DB.First(&ch, "id = ?", c.Param("id")).Error; err != nil {
+		httperr.NotFound(c, "章节不存在")
+		return
+	}
+	if err := a.snapshot(ch, "manual"); err != nil {
+		httperr.Internal(c, "保存版本失败")
+		return
+	}
+	var v model.ChapterVersion
+	_ = a.DB.Where("chapter_id = ?", ch.ID).Order("created_at desc").First(&v).Error
+	c.JSON(consts.StatusCreated, map[string]any{
+		"id": v.ID, "chapterId": v.ChapterID, "title": v.Title, "source": v.Source,
+		"createdAt": v.CreatedAt, "chars": countDraftChars(v.Body),
+	})
 }
 
 func (a *API) RestoreVersion(ctx context.Context, c *app.RequestContext) {
@@ -186,10 +220,27 @@ func (a *API) DiffChapter(ctx context.Context, c *app.RequestContext) {
 		}
 		right = v.Body
 	}
+	spans := textdiff.Paragraphs(left, right)
+	added, deleted := 0, 0
+	for _, s := range spans {
+		n := countDraftChars(s.Text)
+		if s.Kind == "add" {
+			added += n
+		} else if s.Kind == "del" {
+			deleted += n
+		}
+	}
+	toLabel := "current"
+	if toID != "" {
+		toLabel = toID
+	}
 	c.JSON(consts.StatusOK, map[string]any{
-		"from":  fromID,
-		"to":    toID,
-		"spans": textdiff.Paragraphs(left, right),
+		"from":    fromID,
+		"to":      toLabel,
+		"spans":   spans,
+		"added":   added,
+		"deleted": deleted,
+		"same":    added == 0 && deleted == 0,
 	})
 }
 

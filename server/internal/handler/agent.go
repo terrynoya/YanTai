@@ -657,6 +657,12 @@ func (a *API) AcceptDraft(ctx context.Context, c *app.RequestContext) {
 		draft.Content = preferLongerDraft(draft.Content, req.Content)
 	}
 	now := time.Now()
+	if strings.TrimSpace(ch.Body) != "" {
+		if err := a.snapshot(ch, "before-accept"); err != nil {
+			httperr.Internal(c, "保存版本失败")
+			return
+		}
+	}
 	scenes := a.listSceneUnits(ch.WorkID, ch.ID)
 	if draft.SceneID != "" {
 		var bindings []model.SceneBinding
